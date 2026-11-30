@@ -111,7 +111,7 @@ class ApiKeyAdminControllerIntegrationTest {
         for (String username : List.of("manager", "plainuser")) {
             Cookie session = login(username);
             expectRefused(mvc.perform(get("/admin/api-keys").cookie(session)).andReturn());
-            expectRefused(mvc.perform(post("/admin/api-keys/create").cookie(session).with(csrf())
+            expectRefused(mvc.perform(post("/admin/api-keys/create").cookie(session).with(csrf()).param("formNonce", "x")
                     .param("ownerId", "MGR1").param("name", "sneaky").param("permissions", "same")).andReturn());
             expectRefused(mvc.perform(post("/admin/api-keys/NOPE/revoke").cookie(session).with(csrf())).andReturn());
             expectRefused(mvc.perform(post("/admin/api-keys/sessions/NOPE/revoke").cookie(session).with(csrf())).andReturn());
@@ -135,7 +135,7 @@ class ApiKeyAdminControllerIntegrationTest {
     @Test
     void createShowsTheKeyExactlyOnce() throws Exception {
         Cookie session = login("superadmin");
-        MvcResult created = mvc.perform(post("/admin/api-keys/create").cookie(session).with(csrf())
+        MvcResult created = mvc.perform(post("/admin/api-keys/create").cookie(session).with(csrf()).param("formNonce", nonce(session))
                         .param("ownerId", "MGR1").param("name", "Website sync").param("permissions", "same"))
                 .andExpect(status().isOk())
                 .andReturn();
@@ -175,7 +175,7 @@ class ApiKeyAdminControllerIntegrationTest {
     @Test
     void createWithScopesAndShulRestriction() throws Exception {
         Cookie session = login("superadmin");
-        mvc.perform(post("/admin/api-keys/create").cookie(session).with(csrf())
+        mvc.perform(post("/admin/api-keys/create").cookie(session).with(csrf()).param("formNonce", nonce(session))
                         .param("ownerId", "SUPER1").param("name", "Scoped").param("permissions", "scopes")
                         .param("scopes", "overrides:write", "schedule:read").param("shuls", "ORGB"))
                 .andExpect(status().isOk());
@@ -191,7 +191,7 @@ class ApiKeyAdminControllerIntegrationTest {
     @Test
     void validationErrorKeepsTheFormAndShowsNoKey() throws Exception {
         Cookie session = login("superadmin");
-        MvcResult result = mvc.perform(post("/admin/api-keys/create").cookie(session).with(csrf())
+        MvcResult result = mvc.perform(post("/admin/api-keys/create").cookie(session).with(csrf()).param("formNonce", nonce(session))
                         .param("ownerId", "MGR1").param("name", "Needs scopes").param("permissions", "scopes"))
                 .andExpect(status().isOk())
                 .andReturn();
@@ -203,12 +203,12 @@ class ApiKeyAdminControllerIntegrationTest {
         assertThat(apiKeyRepository.count()).isZero();
 
         // A bogus shul or scope value is rejected the same way.
-        mvc.perform(post("/admin/api-keys/create").cookie(session).with(csrf())
+        mvc.perform(post("/admin/api-keys/create").cookie(session).with(csrf()).param("formNonce", nonce(session))
                         .param("ownerId", "MGR1").param("name", "Other shul").param("permissions", "same")
                         .param("shuls", "ORGB"))
                 .andExpect(status().isOk());
         assertThat(apiKeyRepository.count()).isZero();
-        mvc.perform(post("/admin/api-keys/create").cookie(session).with(csrf())
+        mvc.perform(post("/admin/api-keys/create").cookie(session).with(csrf()).param("formNonce", nonce(session))
                         .param("ownerId", "MGR1").param("name", "Bad scope").param("permissions", "scopes")
                         .param("scopes", "everything:write"))
                 .andExpect(status().isOk());
@@ -218,7 +218,7 @@ class ApiKeyAdminControllerIntegrationTest {
     @Test
     void namesAreEscaped() throws Exception {
         Cookie session = login("superadmin");
-        mvc.perform(post("/admin/api-keys/create").cookie(session).with(csrf())
+        mvc.perform(post("/admin/api-keys/create").cookie(session).with(csrf()).param("formNonce", nonce(session))
                         .param("ownerId", "MGR1").param("name", "<script>alert(1)</script>").param("permissions", "same"))
                 .andExpect(status().isOk());
         String html = mvc.perform(get("/admin/api-keys").cookie(session)).andReturn().getResponse().getContentAsString();
@@ -269,6 +269,103 @@ class ApiKeyAdminControllerIntegrationTest {
         assertThat(apiKeyRepository.findById(keyId).orElseThrow().isRevoked()).isFalse();
     }
 
+    // --- reload and double submit ---------------------------------------------------------------------------
+
+    @Test
+    void doubleSubmitCreatesOneKeyAndNeverShowsTheKeyTwice() throws Exception {
+        Cookie session = login("superadmin");
+        String nonce = nonce(session);
+        MvcResult first = mvc.perform(post("/admin/api-keys/create").cookie(session).with(csrf())
+                        .param("formNonce", nonce).param("ownerId", "MGR1").param("name", "Once").param("permissions", "same"))
+                .andExpect(status().isOk()).andReturn();
+        String raw = null;
+        Matcher matcher = RAW_KEY.matcher(first.getResponse().getContentAsString());
+        assertThat(matcher.find()).isTrue();
+        raw = matcher.group(1);
+        // The page tells the browser to replace the POST address so a reload is a GET.
+        assertThat(first.getResponse().getContentAsString()).contains("api-keys.js");
+
+        MvcResult second = mvc.perform(post("/admin/api-keys/create").cookie(session).with(csrf())
+                        .param("formNonce", nonce).param("ownerId", "MGR1").param("name", "Once").param("permissions", "same"))
+                .andExpect(status().is3xxRedirection()).andReturn();
+        assertThat(second.getResponse().getRedirectedUrl()).endsWith("/admin/api-keys");
+        assertThat(second.getResponse().getContentAsString()).doesNotContain("tnm_").doesNotContain(raw);
+        assertThat(apiKeyRepository.count()).isEqualTo(1);
+
+        // The redirect target shows the explanation and no key.
+        String after = mvc.perform(get("/admin/api-keys").cookie(session).flashAttrs(second.getFlashMap())).andReturn()
+                .getResponse().getContentAsString();
+        assertThat(after).contains("This key was already created.").doesNotContain(raw).doesNotContain("new-key-value");
+    }
+
+    @Test
+    void unknownOrMissingNonceCreatesNothing() throws Exception {
+        Cookie session = login("superadmin");
+        for (String nonce : new String[]{"not-issued", ""}) {
+            mvc.perform(post("/admin/api-keys/create").cookie(session).with(csrf())
+                            .param("formNonce", nonce).param("ownerId", "MGR1").param("name", "x").param("permissions", "same"))
+                    .andExpect(status().is3xxRedirection());
+        }
+        mvc.perform(post("/admin/api-keys/create").cookie(session).with(csrf())
+                        .param("ownerId", "MGR1").param("name", "x").param("permissions", "same"))
+                .andExpect(status().is3xxRedirection());
+        assertThat(apiKeyRepository.count()).isZero();
+    }
+
+    @Test
+    void aValidationErrorKeepsTheNonceUsable() throws Exception {
+        Cookie session = login("superadmin");
+        String nonce = nonce(session);
+        MvcResult bad = mvc.perform(post("/admin/api-keys/create").cookie(session).with(csrf())
+                        .param("formNonce", nonce).param("ownerId", "MGR1").param("name", "").param("permissions", "same"))
+                .andExpect(status().isOk()).andReturn();
+        assertThat(bad.getResponse().getContentAsString()).contains("Give the key a name.")
+                .contains("value=\"" + nonce + "\"");
+        mvc.perform(post("/admin/api-keys/create").cookie(session).with(csrf())
+                        .param("formNonce", nonce).param("ownerId", "MGR1").param("name", "Fixed").param("permissions", "same"))
+                .andExpect(status().isOk());
+        assertThat(apiKeyRepository.count()).isEqualTo(1);
+    }
+
+    // --- trailing slash -----------------------------------------------------------------------------------
+
+    @Test
+    void trailingSlashRedirectsToThePageForSuperAdmins() throws Exception {
+        Cookie session = login("superadmin");
+        MvcResult redirect = mvc.perform(get("/admin/api-keys/").cookie(session))
+                .andExpect(status().isPermanentRedirect()).andReturn();
+        assertThat(redirect.getResponse().getHeader("Location")).endsWith("/admin/api-keys");
+        mvc.perform(get("/admin/api-keys").cookie(session)).andExpect(status().isOk());
+        // Query strings survive.
+        assertThat(mvc.perform(get("/admin/api-keys/?x=1&y=2").cookie(session)).andReturn().getResponse()
+                .getHeader("Location")).endsWith("/admin/api-keys?x=1&y=2");
+    }
+
+    @Test
+    void trailingSlashRedirectHappensBeforeSecurity() throws Exception {
+        // Anonymous: still a redirect to the slashless URL (which then asks for login), not a 404.
+        MvcResult anon = mvc.perform(get("/admin/api-keys/")).andReturn();
+        assertThat(anon.getResponse().getStatus()).isEqualTo(308);
+        // A POST with a trailing slash is replayed with its method and body (308), CSRF token intact.
+        Cookie session = login("superadmin");
+        MvcResult post = mvc.perform(post("/admin/api-keys/NOPE/revoke/").cookie(session).with(csrf()))
+                .andReturn();
+        assertThat(post.getResponse().getStatus()).isEqualTo(308);
+        assertThat(post.getResponse().getHeader("Location")).endsWith("/admin/api-keys/NOPE/revoke");
+    }
+
+    @Test
+    void trailingSlashOnPublicPagesApiAndStaticAssets() throws Exception {
+        assertThat(mvc.perform(get("/api/v1/organizations/")).andReturn().getResponse().getStatus()).isEqualTo(308);
+        assertThat(mvc.perform(get("/api/v1/organizations/")).andReturn().getResponse().getHeader("Location"))
+                .endsWith("/api/v1/organizations");
+        mvc.perform(get("/api/v1/organizations")).andExpect(status().isOk());
+        assertThat(mvc.perform(get("/shul-a/")).andReturn().getResponse().getStatus()).isEqualTo(308);
+        assertThat(mvc.perform(get("/shul-a/")).andReturn().getResponse().getHeader("Location")).endsWith("/shul-a");
+        mvc.perform(get("/admin/api-keys.css")).andExpect(status().isOk());
+        mvc.perform(get("/")).andExpect(status().isOk());
+    }
+
     // --- mobile sessions -----------------------------------------------------------------------------------
 
     @Test
@@ -290,6 +387,15 @@ class ApiKeyAdminControllerIntegrationTest {
 
         String after = mvc.perform(get("/admin/api-keys").cookie(session)).andReturn().getResponse().getContentAsString();
         assertThat(after).doesNotContain("Jacob&#39;s iPhone").contains("No active mobile sessions");
+    }
+
+    /** Loads the page as the given session and returns the create form's one-time nonce. */
+    private String nonce(Cookie session) throws Exception {
+        String html = mvc.perform(get("/admin/api-keys").cookie(session)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        Matcher matcher = Pattern.compile("name=\"formNonce\" value=\"([^\"]+)\"").matcher(html);
+        assertThat(matcher.find()).as("formNonce rendered").isTrue();
+        return matcher.group(1);
     }
 
     // --- helpers -------------------------------------------------------------------------------------------

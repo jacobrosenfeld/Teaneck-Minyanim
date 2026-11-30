@@ -104,7 +104,11 @@
                         </td>
                         <td>
                             <span th:if="${#lists.isEmpty(key.shuls)}" class="text-muted">All of owner's shuls</span>
-                            <span th:unless="${#lists.isEmpty(key.shuls)}" th:text="${#strings.listJoin(key.shuls, ', ')}">Shul A</span>
+                            <span th:unless="${#lists.isEmpty(key.shuls)}" class="shuls-cell" th:title="${key.shulsFull()}">
+                                <span th:text="${key.shulsPreview()}">Shul A</span>
+                                <span th:if="${key.shulsMore() > 0}" class="badge-modern badge-secondary"
+                                      th:text="|+${key.shulsMore()} more|">+3 more</span>
+                            </span>
                         </td>
                         <td class="table-cell-nowrap" th:text="${key.createdAt}">date</td>
                         <td class="table-cell-nowrap" th:text="${key.lastUsedAt}">Never</td>
@@ -193,11 +197,14 @@
                     </button>
                 </div>
                 <form method="post" th:action="@{/admin/api-keys/create}" id="create-key-form">
+                    <input type="hidden" name="formNonce" th:value="${formNonce}">
                     <div class="modal-body">
                         <div class="alert alert-danger" th:if="${createError}" role="alert">
                             <span th:text="${createError}"></span>
                         </div>
 
+                        <div class="key-form-grid">
+                        <div class="key-form-col">
                         <div class="form-group">
                             <label for="key-owner" class="form-label">Owner</label>
                             <select class="form-control" id="key-owner" name="ownerId" required>
@@ -241,13 +248,27 @@
                             </div>
                         </fieldset>
 
-                        <div class="form-group mb-0">
-                            <label for="key-shuls" class="form-label">Limit to shuls <span class="text-muted">(optional)</span></label>
-                            <select class="form-control" id="key-shuls" name="shuls" multiple size="5">
-                                <option th:each="shul : ${allShuls}" th:value="${shul.id}" th:text="${shul.name}"
-                                        th:selected="${form.shuls.contains(shul.id)}">Shul</option>
-                            </select>
-                            <small class="form-text text-muted">Leave empty for all of the owner's shuls. Only shuls the owner can access are listed.</small>
+                        </div>
+                        <div class="key-form-col">
+                        <div class="form-group mb-0" id="shul-picker">
+                            <label for="shul-filter" class="form-label">Limit to shuls <span class="text-muted">(optional)</span></label>
+                            <input type="search" class="form-control" id="shul-filter" placeholder="Filter shuls" autocomplete="off">
+                            <div class="shul-picker-bar">
+                                <span id="shul-count" class="shul-count" role="status" aria-live="polite">0 of 0 selected</span>
+                                <span class="shul-picker-actions">
+                                    <button type="button" class="link-btn" id="shul-select-all">Select all</button>
+                                    <button type="button" class="link-btn" id="shul-clear">Clear</button>
+                                </span>
+                            </div>
+                            <div class="shul-checklist" id="shul-list" role="group" aria-label="Shuls">
+                                <label class="shul-item" th:each="shul : ${allShuls}" th:attr="data-name=${#strings.toLowerCase(shul.name)}">
+                                    <input type="checkbox" name="shuls" th:value="${shul.id}" th:checked="${form.shuls.contains(shul.id)}">
+                                    <span th:text="${shul.name}">Shul</span>
+                                </label>
+                                <p class="shul-empty" id="shul-empty" hidden>No matching shuls.</p>
+                            </div>
+                            <small class="form-text text-muted">Leave all unchecked for every shul the owner can access. Only shuls the owner can access are listed.</small>
+                        </div>
                         </div>
                     </div>
                     <div class="modal-footer">
