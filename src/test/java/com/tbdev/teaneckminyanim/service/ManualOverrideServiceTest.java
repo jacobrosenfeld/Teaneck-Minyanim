@@ -246,7 +246,7 @@ class ManualOverrideServiceTest {
         when(repository.findById(8L)).thenReturn(Optional.of(event(8L, "ORGB", EventSource.MANUAL)));
         when(repository.findById(9L)).thenReturn(Optional.empty());
 
-        for (String id : List.of("8", "9", "abc", "")) {
+        for (String id : List.of("8", "cal-8", "9", "abc", "cal-abc", "cal-", "")) {
             assertThatThrownBy(() -> service.delete(ORG, id)).isInstanceOf(OverrideNotFoundException.class);
             assertThatThrownBy(() -> service.toggle(ORG, id, "b")).isInstanceOf(OverrideNotFoundException.class);
             assertThatThrownBy(() -> service.setEnabled(ORG, id, true, "b"))
@@ -340,5 +340,108 @@ class ManualOverrideServiceTest {
         assertThat(ManualOverrideService.modeOf(row)).isEqualTo("FULL_DAY_REPLACE");
         row.setSourceRef(null);
         assertThat(ManualOverrideService.modeOf(row)).isEqualTo("ADDITIVE");
+    }
+
+    // --- batch ----------------------------------------------------------------------------------------------
+
+    private static ManualOverrideService.BatchRow batchRow(String date, String end, String time, String type, String mode) {
+        return new ManualOverrideService.BatchRow(null, date, end, time, type, mode, null, null, null, null, null);
+    }
+
+    @Test
+    void batchWritesEveryDayOfEveryRowAndDeletesManualRowsOnFullDayReplaceDatesFirst() {
+        when(repository.deleteByOrganizationIdAndDateAndSource(ORG, DAY, EventSource.MANUAL)).thenReturn(3L);
+
+        ManualOverrideService.BatchResult result = service.applyBatch(ORG, List.of(
+                batchRow(DAY.toString(), null, "08:00", "SHACHARIS", "FULL_DAY_REPLACE"),
+                batchRow(DAY.plusDays(3).toString(), DAY.plusDays(5).toString(), "18:45", "MINCHA", null)),
+                "alice", ManualOverrideService.BatchMode.ALL_OR_NOTHING);
+
+        assertThat(result.applied()).isTrue();
+        assertThat(result.events()).hasSize(4);
+        assertThat(result.created()).isEqualTo(4);
+        assertThat(result.deleted()).isEqualTo(3L);
+        assertThat(result.errors()).isEmpty();
+        var order = org.mockito.Mockito.inOrder(repository, upserter);
+        order.verify(repository).deleteByOrganizationIdAndDateAndSource(ORG, DAY, EventSource.MANUAL);
+        order.verify(upserter).upsertManualRow(eq(ORG), eq(DAY), eq(LocalTime.of(8, 0)), eq(MinyanType.SHACHARIS),
+                eq("FULL_DAY_REPLACE"), any(), any(), any(), any(), eq(true), eq("alice"));
+        verify(repository, never()).deleteByOrganizationIdAndDateAndSource(ORG, DAY.plusDays(3), EventSource.MANUAL);
+    }
+
+    @Test
+    void allOrNothingWithABadRowWritesNothingAndNamesTheRow() {
+        ManualOverrideService.BatchResult result = service.applyBatch(ORG, List.of(
+                batchRow(DAY.toString(), null, "08:00", "SHACHARIS", "FULL_DAY_REPLACE"),
+                batchRow(DAY.toString(), null, "8pm", "MINCHA", null),
+                batchRow(DAY.toString(), null, "20:00", "NOPE", null)),
+                "alice", ManualOverrideService.BatchMode.ALL_OR_NOTHING);
+
+        assertThat(result.applied()).isFalse();
+        assertThat(result.events()).isEmpty();
+        assertThat(result.errors()).extracting(ManualOverrideService.BatchError::row, ManualOverrideService.BatchError::field)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple(2L, "startTime"), org.assertj.core.groups.Tuple.tuple(3L, "minyanType"));
+        verify(repository, never()).deleteByOrganizationIdAndDateAndSource(any(), any(), any());
+        verify(upserter, never()).upsertManualRow(any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                anyBoolean(), any());
+    }
+
+    @Test
+    void batchCapsAreEnforced() {
+        List<ManualOverrideService.BatchRow> tooMany = java.util.Collections.nCopies(501,
+                batchRow(DAY.toString(), null, "08:00", "SHACHARIS", null));
+        assertThatThrownBy(() -> service.applyBatch(ORG, tooMany, "a", ManualOverrideService.BatchMode.ALL_OR_NOTHING))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("500");
+
+        List<ManualOverrideService.BatchRow> tooManyDays = java.util.Collections.nCopies(33,
+                batchRow(DAY.toString(), DAY.plusDays(61).toString(), "08:00", "SHACHARIS", null));
+        assertThatThrownBy(() -> service.applyBatch(ORG, tooManyDays, "a", ManualOverrideService.BatchMode.ALL_OR_NOTHING))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("2000");
+
+        ManualOverrideService.BatchResult longRange = service.applyBatch(ORG, List.of(
+                batchRow(DAY.toString(), DAY.plusDays(62).toString(), "08:00", "SHACHARIS", null)),
+                "a", ManualOverrideService.BatchMode.ALL_OR_NOTHING);
+        assertThat(longRange.errors()).singleElement().satisfies(e -> assertThat(e.field()).isEqualTo("endDate"));
+
+        assertThatThrownBy(() -> service.applyBatch(ORG, List.of(), "a", ManualOverrideService.BatchMode.ALL_OR_NOTHING))
+                .isInstanceOf(IllegalArgumentException.class);
+        verify(upserter, never()).upsertManualRow(any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                anyBoolean(), any());
+    }
+
+    @Test
+    void batchRequiresAccess() {
+        when(users.canAccessOrganization("ORGZ")).thenReturn(false);
+        assertThatThrownBy(() -> service.applyBatch("ORGZ",
+                List.of(batchRow(DAY.toString(), null, "08:00", "SHACHARIS", null)), "a",
+                ManualOverrideService.BatchMode.ALL_OR_NOTHING)).isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void panelWorkbookImportWritesThroughTheBatchAndSkipsInvalidRows() {
+        var imported = new SuperAdminOverrideXlsxService.ImportResult();
+        imported.incrementRowsRead();
+        imported.incrementRowsRead();
+        imported.incrementRowsRead();
+        var rows = new java.util.LinkedHashMap<String, List<ManualOverrideService.BatchRow>>();
+        rows.put(ORG, List.of(
+                new ManualOverrideService.BatchRow(2L, DAY.toString(), null, "08:00", "SHACHARIS", "FULL_DAY_REPLACE",
+                        "L1", "Hall", null, "SEFARD", true),
+                new ManualOverrideService.BatchRow(3L, DAY.toString(), null, "bad", "MINCHA", "ADDITIVE",
+                        null, null, null, "SEFARD", true)));
+        when(upserter.parseOrganizationWorkbook(eq(ORG), any()))
+                .thenReturn(new SuperAdminOverrideXlsxService.ParsedWorkbook(rows, imported, false));
+        when(repository.deleteByOrganizationIdAndDateAndSource(ORG, DAY, EventSource.MANUAL)).thenReturn(2L);
+
+        var result = service.importOrganizationWorkbook(ORG, null, "alice");
+
+        assertThat(result.getCreatedCount()).isEqualTo(1);
+        assertThat(result.getDeletedManualCount()).isEqualTo(2L);
+        assertThat(result.getRowsRead()).isEqualTo(3);
+        assertThat(result.getErrors()).containsExactly("Row 3: Start time must be 24-hour HH:mm");
+        // The sheet's own location is trusted: it is not re-checked against the location service.
+        verify(locations, never()).findById(any());
+        verify(upserter).upsertManualRow(ORG, DAY, LocalTime.of(8, 0), MinyanType.SHACHARIS, "FULL_DAY_REPLACE",
+                "L1", "Hall", null, Nusach.SEFARD, true, "alice");
     }
 }

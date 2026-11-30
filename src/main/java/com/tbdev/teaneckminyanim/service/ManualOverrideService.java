@@ -18,6 +18,15 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Supplier;
+import java.time.format.DateTimeParseException;
+import org.springframework.transaction.interceptor.TransactionAspectSupport;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.multipart.MultipartFile;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -53,7 +62,10 @@ public class ManualOverrideService {
 
     public static final String MODE_ADDITIVE = "ADDITIVE";
     public static final String MODE_FULL_DAY_REPLACE = "FULL_DAY_REPLACE";
+    public static final String ID_PREFIX = "cal-";
     public static final int MAX_RANGE_DAYS = 62;
+    public static final int MAX_BATCH_ROWS = 500;
+    public static final int MAX_BATCH_DAYS = 2000;
     public static final int MAX_NOTES_LENGTH = 1000;
     public static final int MAX_LOCATION_NAME_LENGTH = 255;
 
@@ -269,6 +281,266 @@ public class ManualOverrideService {
     }
 
     // ---------------------------------------------------------------------------------------------------------
+    // batch (the single implementation of "import overrides")
+    // ---------------------------------------------------------------------------------------------------------
+
+    /**
+     * One row of a batch: the same fields as {@link CreateOverrideCommand} but all raw strings so each row can be
+     * validated and reported on its own. {@code rowNumber} is the caller's own row label (for example the worksheet
+     * row); when null the 1-based position in the list is used in error reports.
+     */
+    public record BatchRow(
+            Long rowNumber,
+            String date,
+            String endDate,
+            String startTime,
+            String minyanType,
+            String overrideMode,
+            String locationId,
+            String locationName,
+            String notes,
+            String nusach,
+            Boolean enabled) {}
+
+    public enum BatchMode {
+        /** Validate every row first; if any row is invalid nothing is written. */
+        ALL_OR_NOTHING,
+        /** Write the valid rows and report the invalid ones (what the XLSX import has always done). */
+        SKIP_INVALID
+    }
+
+    /** A problem with one batch row. {@code row} is 1-based; {@code field} may be null for a whole-row problem. */
+    public record BatchError(long row, String field, String message) {}
+
+    /**
+     * Outcome of a batch. {@code deleted} counts MANUAL rows removed by FULL_DAY_REPLACE rows. When the batch was
+     * rejected (ALL_OR_NOTHING with invalid rows) or was a dry run, {@code applied} is false and nothing was kept.
+     */
+    public record BatchResult(List<CalendarEvent> events, int created, int updated, long deleted,
+                              List<BatchError> errors, boolean applied) {}
+
+    private record ValidRow(long row, LocalDate start, LocalDate end, LocalTime time, MinyanType type, String mode,
+                            String locationId, String locationName, String notes, Nusach nusach, boolean enabled) {}
+
+    private static class RowProblem extends RuntimeException {
+        final String field;
+
+        RowProblem(String field, String message) {
+            super(message);
+            this.field = field;
+        }
+    }
+
+    /**
+     * Applies many overrides in one transaction with the XLSX-import semantics: for every FULL_DAY_REPLACE date the
+     * shul's existing MANUAL rows on that date are deleted first, then every row is upserted (same date, type and
+     * time updates in place). Each row may span a date range. In ALL_OR_NOTHING mode at most {@value #MAX_BATCH_ROWS}
+     * rows and {@value #MAX_BATCH_DAYS} expanded days are accepted and each row's range is at most
+     * {@value #MAX_RANGE_DAYS} days.
+     */
+    @Transactional
+    public BatchResult applyBatch(String orgId, List<BatchRow> rows, String editedBy, BatchMode mode) {
+        return applyBatch(orgId, rows, editedBy, mode, false);
+    }
+
+    /** As {@link #applyBatch(String, List, String, BatchMode)}; with {@code dryRun} everything is computed, then rolled back. */
+    @Transactional
+    public BatchResult applyBatch(String orgId, List<BatchRow> rows, String editedBy, BatchMode mode, boolean dryRun) {
+        requireAccess(orgId);
+        Organization org = organizationService.findById(orgId)
+                .orElseThrow(() -> new OverrideNotFoundException("Shul not found"));
+        return applyBatchInternal(org, rows, editedBy, mode, dryRun, true);
+    }
+
+    /** The panel's shul XLSX import: parse the workbook, then write it with the shared batch implementation. */
+    @Transactional
+    public SuperAdminOverrideXlsxService.ImportResult importOrganizationWorkbook(
+            String orgId, MultipartFile file, String editedBy) {
+        requireAccess(orgId);
+        SuperAdminOverrideXlsxService.ParsedWorkbook parsed = overrideXlsxService.parseOrganizationWorkbook(orgId, file);
+        SuperAdminOverrideXlsxService.ImportResult result = parsed.parseResult();
+        if (parsed.fatal()) {
+            return result;
+        }
+        Organization org = organizationService.findById(orgId)
+                .orElseThrow(() -> new OverrideNotFoundException("Shul not found"));
+        writeParsed(result, parsed, Map.of(orgId, org), editedBy);
+        return result;
+    }
+
+    /** The super-admin multi-shul XLSX import: rows are grouped by shul and each group is applied as a batch. */
+    @Transactional
+    public SuperAdminOverrideXlsxService.ImportResult importSuperAdminWorkbook(MultipartFile file, String editedBy) {
+        requireSuperAdmin();
+        SuperAdminOverrideXlsxService.ParsedWorkbook parsed = overrideXlsxService.parseSuperAdminWorkbook(file);
+        SuperAdminOverrideXlsxService.ImportResult result = parsed.parseResult();
+        if (parsed.fatal()) {
+            return result;
+        }
+        Map<String, Organization> orgs = new LinkedHashMap<>();
+        for (Organization o : organizationService.getAll()) {
+            orgs.put(o.getId(), o);
+        }
+        writeParsed(result, parsed, orgs, editedBy);
+        return result;
+    }
+
+    private void writeParsed(SuperAdminOverrideXlsxService.ImportResult result,
+                             SuperAdminOverrideXlsxService.ParsedWorkbook parsed,
+                             Map<String, Organization> orgs, String editedBy) {
+        long deleted = 0;
+        boolean any = false;
+        for (Map.Entry<String, List<BatchRow>> entry : parsed.rowsByOrg().entrySet()) {
+            Organization org = orgs.get(entry.getKey());
+            if (org == null) {
+                continue;
+            }
+            any = true;
+            BatchResult batch = applyBatchInternal(org, entry.getValue(), editedBy, BatchMode.SKIP_INVALID, false, false);
+            for (int i = 0; i < batch.created(); i++) result.incrementCreatedCount();
+            for (int i = 0; i < batch.updated(); i++) result.incrementUpdatedCount();
+            deleted += batch.deleted();
+            for (BatchError error : batch.errors()) {
+                result.addError("Row " + error.row() + ": " + error.message());
+            }
+        }
+        result.setDeletedManualCount(deleted);
+        if (!any && !result.hasErrors()) {
+            result.addError("No valid rows found in workbook.");
+        }
+    }
+
+    private BatchResult applyBatchInternal(Organization org, List<BatchRow> rows, String editedBy, BatchMode mode,
+                                           boolean dryRun, boolean checkLocations) {
+        boolean strict = mode == BatchMode.ALL_OR_NOTHING;
+        if (rows == null || rows.isEmpty()) {
+            throw new IllegalArgumentException("At least one row is required");
+        }
+        if (strict && rows.size() > MAX_BATCH_ROWS) {
+            throw new IllegalArgumentException("A batch can contain at most " + MAX_BATCH_ROWS + " rows");
+        }
+        String orgId = org.getId();
+        String user = editedByOrDefault(editedBy);
+
+        List<ValidRow> valid = new ArrayList<>();
+        List<BatchError> errors = new ArrayList<>();
+        for (int i = 0; i < rows.size(); i++) {
+            BatchRow row = rows.get(i);
+            long label = row != null && row.rowNumber() != null ? row.rowNumber() : i + 1L;
+            try {
+                if (row == null) {
+                    throw new RowProblem(null, "Row is empty");
+                }
+                valid.add(validateRow(org, row, label, strict, checkLocations));
+            } catch (RowProblem e) {
+                errors.add(new BatchError(label, e.field, e.getMessage()));
+            }
+        }
+        if (strict && !errors.isEmpty()) {
+            return new BatchResult(List.of(), 0, 0, 0, errors, false);
+        }
+        if (strict) {
+            long days = valid.stream().mapToLong(v -> ChronoUnit.DAYS.between(v.start(), v.end()) + 1).sum();
+            if (days > MAX_BATCH_DAYS) {
+                throw new IllegalArgumentException("A batch can cover at most " + MAX_BATCH_DAYS + " days in total");
+            }
+        }
+
+        // Existing MANUAL rows on every FULL_DAY_REPLACE date go first.
+        Set<LocalDate> replaceDates = new HashSet<>();
+        for (ValidRow v : valid) {
+            if (MODE_FULL_DAY_REPLACE.equals(v.mode())) {
+                for (LocalDate d = v.start(); !d.isAfter(v.end()); d = d.plusDays(1)) {
+                    replaceDates.add(d);
+                }
+            }
+        }
+        long deleted = 0;
+        for (LocalDate d : replaceDates) {
+            deleted += calendarEventRepository.deleteByOrganizationIdAndDateAndSource(orgId, d, EventSource.MANUAL);
+        }
+
+        List<CalendarEvent> saved = new ArrayList<>();
+        int created = 0;
+        int updated = 0;
+        for (ValidRow v : valid) {
+            for (LocalDate d = v.start(); !d.isAfter(v.end()); d = d.plusDays(1)) {
+                try {
+                    SuperAdminOverrideXlsxService.UpsertedManualEvent result = overrideXlsxService.upsertManualRow(
+                            orgId, d, v.time(), v.type(), v.mode(), v.locationId(), v.locationName(), v.notes(),
+                            v.nusach(), v.enabled(), user);
+                    if (result.existed()) {
+                        updated++;
+                    } else {
+                        created++;
+                    }
+                    saved.add(result.event());
+                } catch (RuntimeException e) {
+                    if (strict) {
+                        throw e;
+                    }
+                    errors.add(new BatchError(v.row(), null, "failed to save (" + e.getMessage() + ")"));
+                }
+            }
+        }
+
+        if (dryRun && TransactionSynchronizationManager.isActualTransactionActive()) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+        }
+        return new BatchResult(saved, created, updated, deleted, errors, !dryRun);
+    }
+
+    private ValidRow validateRow(Organization org, BatchRow row, long label, boolean enforceCaps, boolean checkLocations) {
+        LocalDate start = parseBatchDate(row.date(), "date", true);
+        LocalDate end = row.endDate() == null || row.endDate().isBlank()
+                ? start : parseBatchDate(row.endDate(), "endDate", false);
+        if (end.isBefore(start)) {
+            throw new RowProblem("endDate", "End date cannot be before start date");
+        }
+        if (enforceCaps && ChronoUnit.DAYS.between(start, end) + 1 > MAX_RANGE_DAYS) {
+            throw new RowProblem("endDate", "A date range can span at most " + MAX_RANGE_DAYS + " days");
+        }
+        LocalTime time;
+        try {
+            time = LocalTime.parse(row.startTime() == null ? "" : row.startTime().trim());
+        } catch (DateTimeParseException e) {
+            throw new RowProblem("startTime", "Start time must be 24-hour HH:mm");
+        }
+        MinyanType type = field("minyanType", () -> parseType(row.minyanType()));
+        String overrideMode = field("overrideMode", () -> parseMode(row.overrideMode(), MODE_ADDITIVE));
+        String notes = field("notes", () -> checkedNotes(trimToNull(row.notes())));
+        ResolvedLocation location = field("locationId", () -> checkLocations
+                ? resolveLocation(org.getId(), row.locationId(), trimToNull(row.locationName()))
+                : new ResolvedLocation(trimToNull(row.locationId()), trimToNull(row.locationName())));
+        Nusach nusach = field("nusach", () -> parseNusach(row.nusach(), org.getNusach()));
+        boolean enabled = row.enabled() == null || row.enabled();
+        return new ValidRow(label, start, end, time, type, overrideMode, location.id(), location.name(), notes, nusach,
+                enabled);
+    }
+
+    private static LocalDate parseBatchDate(String value, String field, boolean required) {
+        if (value == null || value.isBlank()) {
+            if (required) {
+                throw new RowProblem(field, "Date is required (YYYY-MM-DD)");
+            }
+            return null;
+        }
+        try {
+            return LocalDate.parse(value.trim());
+        } catch (DateTimeParseException e) {
+            throw new RowProblem(field, "Must be an ISO date (YYYY-MM-DD)");
+        }
+    }
+
+    private static <T> T field(String name, Supplier<T> parse) {
+        try {
+            return parse.get();
+        } catch (IllegalArgumentException e) {
+            throw new RowProblem(name, e.getMessage());
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
     // helpers
     // ---------------------------------------------------------------------------------------------------------
 
@@ -311,7 +583,9 @@ public class ManualOverrideService {
 
     private static Long parseId(String eventId) {
         try {
-            return Long.valueOf(eventId == null ? "" : eventId.trim());
+            String id = eventId == null ? "" : eventId.trim();
+            // The public schedule exposes ids as "cal-<n>"; accept that form and the bare number.
+            return Long.valueOf(id.startsWith(ID_PREFIX) ? id.substring(ID_PREFIX.length()) : id);
         } catch (NumberFormatException e) {
             throw new OverrideNotFoundException("Event not found");
         }

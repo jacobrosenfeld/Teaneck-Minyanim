@@ -11,7 +11,7 @@ import java.time.format.DateTimeFormatter;
 @JsonInclude(JsonInclude.Include.NON_NULL)
 @Schema(description = "A manual schedule override for one shul on one date")
 public record OverrideDto(
-        @Schema(example = "4821") String id,
+        @Schema(description = "Same id as in the public schedule", example = "cal-4821") String id,
         String organizationId,
         @Schema(description = "ISO date", example = "2026-12-14") String date,
         @Schema(description = "24-hour HH:mm", example = "18:45") String startTime,
@@ -29,9 +29,15 @@ public record OverrideDto(
 
     private static final DateTimeFormatter HH_MM = DateTimeFormatter.ofPattern("HH:mm");
 
+    /** The same override without its id, for dry runs where the rows were never kept. */
+    public OverrideDto withoutId() {
+        return new OverrideDto(null, organizationId, date, startTime, minyanType, overrideMode, enabled, notes,
+                locationId, locationName, nusach, editedBy, editedAt);
+    }
+
     public static OverrideDto from(CalendarEvent event) {
         return new OverrideDto(
-                event.getId() == null ? null : String.valueOf(event.getId()),
+                event.getId() == null ? null : ManualOverrideService.ID_PREFIX + event.getId(),
                 event.getOrganizationId(),
                 event.getDate().toString(),
                 event.getStartTime().format(HH_MM),

@@ -149,19 +149,39 @@ public class SuperAdminOverrideXlsxService {
     // ---------------------------------------------------------------------
 
     /**
-     * Backward-compatible wrapper for existing callers.
+     * Parsed contents of an uploaded workbook: batch rows grouped by shul id, plus parse-time counts and errors.
+     * {@code fatal} means the file could not be used at all (empty, wrong template, unreadable).
+     * Writing is done by {@code ManualOverrideService}, so the panel and the API share one write path.
      */
-    @Transactional
-    public ImportResult importWorkbook(MultipartFile file, String username) {
-        return importSuperAdminWorkbook(file, username);
+    public record ParsedWorkbook(
+            java.util.Map<String, List<ManualOverrideService.BatchRow>> rowsByOrg,
+            ImportResult parseResult,
+            boolean fatal) {
+        static ParsedWorkbook failed(ImportResult result) {
+            return new ParsedWorkbook(new java.util.LinkedHashMap<>(), result, true);
+        }
     }
 
-    @Transactional
-    public ImportResult importSuperAdminWorkbook(MultipartFile file, String username) {
+    private static ManualOverrideService.BatchRow toBatchRow(ParsedRow row) {
+        return new ManualOverrideService.BatchRow(
+                row.rowNumber(),
+                row.date().toString(),
+                null,
+                row.startTime().toString(),
+                row.minyanType().name(),
+                row.overrideMode(),
+                row.locationId(),
+                row.locationName(),
+                row.notes(),
+                row.nusach() == null ? null : row.nusach().name(),
+                row.enabled());
+    }
+
+    public ParsedWorkbook parseSuperAdminWorkbook(MultipartFile file) {
         ImportResult result = new ImportResult();
         if (file == null || file.isEmpty()) {
             result.addError("No XLSX file uploaded.");
-            return result;
+            return ParsedWorkbook.failed(result);
         }
 
         List<ParsedRow> parsedRows = new ArrayList<>();
@@ -174,10 +194,10 @@ public class SuperAdminOverrideXlsxService {
             }
             if (sheet == null) {
                 result.addError("Workbook is empty.");
-                return result;
+                return ParsedWorkbook.failed(result);
             }
             if (!validateSuperAdminWorkbookHeader(sheet, formatter, result)) {
-                return result;
+                return ParsedWorkbook.failed(result);
             }
 
             List<Organization> organizations = organizationService.getAll();
@@ -203,26 +223,27 @@ public class SuperAdminOverrideXlsxService {
         } catch (Exception e) {
             log.error("Failed importing super-admin override workbook", e);
             result.addError("Could not read XLSX file.");
-            return result;
+            return ParsedWorkbook.failed(result);
         }
 
-        applyFullDayDeletes(parsedRows, result);
-        applyUpserts(parsedRows, username, result);
-        return finalizeResult(parsedRows, result, "No valid rows found in workbook.");
+        java.util.Map<String, List<ManualOverrideService.BatchRow>> byOrg = new java.util.LinkedHashMap<>();
+        for (ParsedRow row : parsedRows) {
+            byOrg.computeIfAbsent(row.organizationId(), k -> new ArrayList<>()).add(toBatchRow(row));
+        }
+        return new ParsedWorkbook(byOrg, result, false);
     }
 
-    @Transactional
-    public ImportResult importOrganizationWorkbook(String orgId, MultipartFile file, String username) {
+    public ParsedWorkbook parseOrganizationWorkbook(String orgId, MultipartFile file) {
         ImportResult result = new ImportResult();
         if (file == null || file.isEmpty()) {
             result.addError("No XLSX file uploaded.");
-            return result;
+            return ParsedWorkbook.failed(result);
         }
 
         Optional<Organization> orgOpt = organizationService.findById(orgId);
         if (orgOpt.isEmpty()) {
             result.addError("Shul not found.");
-            return result;
+            return ParsedWorkbook.failed(result);
         }
         Organization organization = orgOpt.get();
 
@@ -236,10 +257,10 @@ public class SuperAdminOverrideXlsxService {
             }
             if (sheet == null) {
                 result.addError("Workbook is empty.");
-                return result;
+                return ParsedWorkbook.failed(result);
             }
             if (!validateOrganizationWorkbookHeader(sheet, formatter, result)) {
-                return result;
+                return ParsedWorkbook.failed(result);
             }
 
             Map<String, Location> orgLocationsByLowerName = locationService.findMatching(orgId).stream()
@@ -281,12 +302,14 @@ public class SuperAdminOverrideXlsxService {
         } catch (Exception e) {
             log.error("Failed importing organization override workbook for {}", orgId, e);
             result.addError("Could not read XLSX file.");
-            return result;
+            return ParsedWorkbook.failed(result);
         }
 
-        applyFullDayDeletes(parsedRows, result);
-        applyUpserts(parsedRows, username, result);
-        return finalizeResult(parsedRows, result, "No valid rows found in workbook.");
+        java.util.Map<String, List<ManualOverrideService.BatchRow>> byOrg = new java.util.LinkedHashMap<>();
+        for (ParsedRow row : parsedRows) {
+            byOrg.computeIfAbsent(row.organizationId(), k -> new ArrayList<>()).add(toBatchRow(row));
+        }
+        return new ParsedWorkbook(byOrg, result, false);
     }
 
     // ---------------------------------------------------------------------
@@ -444,59 +467,6 @@ public class SuperAdminOverrideXlsxService {
     // ---------------------------------------------------------------------
     // Shared import helpers
     // ---------------------------------------------------------------------
-
-    private ImportResult finalizeResult(List<ParsedRow> parsedRows, ImportResult result, String noRowsMessage) {
-        if (parsedRows.isEmpty() && !result.hasErrors()) {
-            result.addError(noRowsMessage);
-        }
-        return result;
-    }
-
-    private void applyFullDayDeletes(List<ParsedRow> parsedRows, ImportResult result) {
-        Map<String, Set<LocalDate>> fullReplaceMap = new HashMap<>();
-        for (ParsedRow row : parsedRows) {
-            if (MODE_FULL_DAY_REPLACE.equals(row.overrideMode())) {
-                fullReplaceMap.computeIfAbsent(row.organizationId(), k -> new HashSet<>()).add(row.date());
-            }
-        }
-
-        long deletedCount = 0;
-        for (Map.Entry<String, Set<LocalDate>> entry : fullReplaceMap.entrySet()) {
-            for (LocalDate date : entry.getValue()) {
-                deletedCount += calendarEventRepository.deleteByOrganizationIdAndDateAndSource(
-                        entry.getKey(), date, EventSource.MANUAL);
-            }
-        }
-        result.setDeletedManualCount(deletedCount);
-    }
-
-    private void applyUpserts(List<ParsedRow> parsedRows, String username, ImportResult result) {
-        for (ParsedRow row : parsedRows) {
-            try {
-                boolean updated = upsertManualEvent(
-                        row.organizationId(),
-                        row.date(),
-                        row.startTime(),
-                        row.minyanType(),
-                        row.overrideMode(),
-                        row.locationId(),
-                        row.locationName(),
-                        row.notes(),
-                        row.nusach(),
-                        row.enabled(),
-                        username
-                );
-
-                if (updated) {
-                    result.incrementUpdatedCount();
-                } else {
-                    result.incrementCreatedCount();
-                }
-            } catch (Exception e) {
-                result.addError("Row " + row.rowNumber() + ": failed to save (" + e.getMessage() + ")");
-            }
-        }
-    }
 
     private ParsedRow parseSuperRow(
             Row row,
