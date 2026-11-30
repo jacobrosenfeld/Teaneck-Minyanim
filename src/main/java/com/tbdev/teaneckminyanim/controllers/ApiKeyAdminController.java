@@ -12,6 +12,7 @@ import com.tbdev.teaneckminyanim.service.TNMUserService;
 import com.tbdev.teaneckminyanim.service.auth.ApiKeyService;
 import com.tbdev.teaneckminyanim.service.auth.AppTokenService;
 import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpSession;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.access.AccessDeniedException;
@@ -35,6 +36,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -51,6 +53,11 @@ import java.util.stream.Collectors;
 public class ApiKeyAdminController {
 
     static final String PAGE_PATH = "/admin/api-keys";
+    /** Session attribute holding the one-time create-form nonces issued to this browser session. */
+    static final String NONCE_ATTR = "apiKeyFormNonces";
+    private static final int MAX_NONCES = 20;
+    static final String ALREADY_CREATED_MESSAGE = "This key was already created. For security it can't be shown "
+            + "again; revoke it and create a new one if you didn't copy it.";
     private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("MMM d, yyyy h:mm a", Locale.US);
 
     private final ApiKeyService apiKeyService;
@@ -72,7 +79,24 @@ public class ApiKeyAdminController {
     /** A key as shown in the table. */
     public record KeyRow(String id, String name, String owner, String displayPrefix, boolean sameAsOwner,
                          List<String> scopes, List<String> shuls, String createdAt, String lastUsedAt,
-                         boolean active, String revokedAt) {}
+                         boolean active, String revokedAt) {
+        private static final int SHULS_SHOWN = 2;
+
+        /** The first few shul names, for the table cell. */
+        public String shulsPreview() {
+            return String.join(", ", shuls.subList(0, Math.min(SHULS_SHOWN, shuls.size())));
+        }
+
+        /** How many shuls are not named in the preview. */
+        public int shulsMore() {
+            return Math.max(0, shuls.size() - SHULS_SHOWN);
+        }
+
+        /** Every shul name, for the tooltip. */
+        public String shulsFull() {
+            return String.join(", ", shuls);
+        }
+    }
 
     /** A mobile app session as shown in the table. */
     public record SessionRow(String id, String user, String deviceName, String method, String createdAt,
@@ -94,9 +118,9 @@ public class ApiKeyAdminController {
     // -----------------------------------------------------------------------
 
     @GetMapping(PAGE_PATH)
-    public ModelAndView page() {
+    public ModelAndView page(HttpSession session) {
         requireSuperAdmin();
-        return buildPage(CreateForm.empty(), null);
+        return buildPage(CreateForm.empty(), null, issueNonce(session));
     }
 
     // -----------------------------------------------------------------------
@@ -114,10 +138,18 @@ public class ApiKeyAdminController {
                                @RequestParam(name = "permissions", required = false, defaultValue = "same") String permissions,
                                @RequestParam(name = "scopes", required = false) List<String> scopeValues,
                                @RequestParam(name = "shuls", required = false) List<String> shulIds,
-                               HttpServletResponse response) {
+                               @RequestParam(name = "formNonce", required = false) String formNonce,
+                               HttpSession session,
+                               HttpServletResponse response,
+                               RedirectAttributes redirectAttributes) {
         requireSuperAdmin();
         response.setHeader("Cache-Control", "no-store");
         response.setHeader("Pragma", "no-cache");
+        // A reload or double submit re-sends a nonce that was already used: create nothing, never show a key.
+        if (!consumeNonce(session, formNonce)) {
+            redirectAttributes.addFlashAttribute("errorMessage", ALREADY_CREATED_MESSAGE);
+            return new ModelAndView(new RedirectView(PAGE_PATH, true));
+        }
 
         boolean specific = "scopes".equals(permissions);
         Set<String> scopeSet = scopeValues == null ? Set.of() : new LinkedHashSet<>(scopeValues);
@@ -133,12 +165,14 @@ public class ApiKeyAdminController {
             }
             ApiKeyService.CreatedApiKey created =
                     apiKeyService.create(ownerId, name, !specific, scopes, shulSet);
-            ModelAndView mv = buildPage(CreateForm.empty(), null);
+            ModelAndView mv = buildPage(CreateForm.empty(), null, issueNonce(session));
             mv.addObject("createdKeyName", created.key().getName());
             mv.addObject("createdKey", created.rawKey());
             return mv;
         } catch (IllegalArgumentException e) {
-            ModelAndView mv = buildPage(form, e.getMessage());
+            // Nothing was created, so the same nonce stays valid for the corrected form.
+            restoreNonce(session, formNonce);
+            ModelAndView mv = buildPage(form, e.getMessage(), formNonce);
             mv.addObject("openCreateModal", true);
             return mv;
         }
@@ -174,7 +208,46 @@ public class ApiKeyAdminController {
     // Helpers
     // -----------------------------------------------------------------------
 
-    private ModelAndView buildPage(CreateForm form, String createError) {
+    /** Issues a random one-time nonce for the create form and remembers it in the session (it is not secret). */
+    private static String issueNonce(HttpSession session) {
+        String nonce = UUID.randomUUID().toString();
+        synchronized (session) {
+            LinkedHashSet<String> nonces = nonces(session);
+            nonces.add(nonce);
+            while (nonces.size() > MAX_NONCES) {
+                nonces.remove(nonces.iterator().next());
+            }
+            session.setAttribute(NONCE_ATTR, nonces);
+        }
+        return nonce;
+    }
+
+    /** True exactly once per issued nonce. */
+    private static boolean consumeNonce(HttpSession session, String nonce) {
+        if (nonce == null || nonce.isBlank()) return false;
+        synchronized (session) {
+            LinkedHashSet<String> nonces = nonces(session);
+            boolean present = nonces.remove(nonce);
+            session.setAttribute(NONCE_ATTR, nonces);
+            return present;
+        }
+    }
+
+    private static void restoreNonce(HttpSession session, String nonce) {
+        synchronized (session) {
+            LinkedHashSet<String> nonces = nonces(session);
+            nonces.add(nonce);
+            session.setAttribute(NONCE_ATTR, nonces);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static LinkedHashSet<String> nonces(HttpSession session) {
+        Object stored = session.getAttribute(NONCE_ATTR);
+        return stored instanceof LinkedHashSet<?> set ? (LinkedHashSet<String>) set : new LinkedHashSet<>();
+    }
+
+    private ModelAndView buildPage(CreateForm form, String createError, String formNonce) {
         TNMUser current = userService.getCurrentUser();
         List<TNMUser> accounts = userService.getAll();
         Map<String, TNMUser> accountsById = accounts.stream()
@@ -210,6 +283,7 @@ public class ApiKeyAdminController {
         mv.addObject("allShuls", shuls);
         mv.addObject("allScopes", ApiScope.values());
         mv.addObject("form", form);
+        mv.addObject("formNonce", formNonce);
         mv.addObject("createError", createError);
         return mv;
     }
