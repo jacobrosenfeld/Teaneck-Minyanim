@@ -53,6 +53,7 @@ public class ManualOverrideService {
 
     public static final String MODE_ADDITIVE = "ADDITIVE";
     public static final String MODE_FULL_DAY_REPLACE = "FULL_DAY_REPLACE";
+    public static final String ID_PREFIX = "cal-";
     public static final int MAX_RANGE_DAYS = 62;
     public static final int MAX_NOTES_LENGTH = 1000;
     public static final int MAX_LOCATION_NAME_LENGTH = 255;
@@ -311,7 +312,9 @@ public class ManualOverrideService {
 
     private static Long parseId(String eventId) {
         try {
-            return Long.valueOf(eventId == null ? "" : eventId.trim());
+            String id = eventId == null ? "" : eventId.trim();
+            // The public schedule exposes ids as "cal-<n>"; accept that form and the bare number.
+            return Long.valueOf(id.startsWith(ID_PREFIX) ? id.substring(ID_PREFIX.length()) : id);
         } catch (NumberFormatException e) {
             throw new OverrideNotFoundException("Event not found");
         }

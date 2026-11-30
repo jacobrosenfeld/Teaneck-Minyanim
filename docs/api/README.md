@@ -487,10 +487,10 @@ TokenResponse:
 Manual overrides are calendar events with source `MANUAL`. Mode `ADDITIVE` adds a minyan to the day. Mode `FULL_DAY_REPLACE` replaces all of that shul's rules and imported events for the day.
 
 **`GET /api/v1/organizations/{id}/overrides?start=2026-11-27&end=2026-12-05`** (scope `schedule:read`)
-Both parameters are required; the range is at most 62 days. Includes disabled overrides.
+Both parameters are required; the range is at most 62 days. Includes disabled overrides. Override ids are `cal-<n>`, the same ids that `/schedule` returns; `{eventId}` below accepts `cal-<n>` or the bare number.
 ```json
 { "data": [{
-  "id": "4821", "organizationId": "bmob", "date": "2026-11-27", "startTime": "18:45",
+  "id": "cal-4821", "organizationId": "bmob", "date": "2026-11-27", "startTime": "18:45",
   "minyanType": "MINCHA", "overrideMode": "ADDITIVE", "enabled": true, "notes": "Extra early",
   "locationId": "L1", "locationName": "Main Sanctuary", "nusach": "ASHKENAZ",
   "editedBy": "gabbai", "editedAt": "2026-11-20T10:00:00"
@@ -509,7 +509,7 @@ Required: `date`, `startTime` (`HH:mm`), `minyanType`. `overrideMode` defaults t
 A partial body with any of `startTime`, `overrideMode`, `enabled`, `notes`, `locationId`, `locationName`, `nusach`. An empty string clears `notes`, `locationId`, `locationName` or `nusach`. `{}` returns `400`. Returns `200` `{"data":OverrideDto}`.
 
 **`DELETE /api/v1/organizations/{id}/overrides/{eventId}`** (scope `overrides:write`)
-`200` `{"data":{"deleted":true,"id":"4821"}}`
+`200` `{"data":{"deleted":true,"id":"cal-4821"}}`
 
 **Errors:** `400 VALIDATION_ERROR`; `404 NOT_FOUND` (event in another shul); `409 NOT_MANUAL_OVERRIDE` (the row is rules-generated or imported and cannot be changed here).
 

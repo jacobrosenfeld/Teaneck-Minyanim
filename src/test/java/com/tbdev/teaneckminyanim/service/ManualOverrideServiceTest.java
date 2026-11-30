@@ -246,7 +246,7 @@ class ManualOverrideServiceTest {
         when(repository.findById(8L)).thenReturn(Optional.of(event(8L, "ORGB", EventSource.MANUAL)));
         when(repository.findById(9L)).thenReturn(Optional.empty());
 
-        for (String id : List.of("8", "9", "abc", "")) {
+        for (String id : List.of("8", "cal-8", "9", "abc", "cal-abc", "cal-", "")) {
             assertThatThrownBy(() -> service.delete(ORG, id)).isInstanceOf(OverrideNotFoundException.class);
             assertThatThrownBy(() -> service.toggle(ORG, id, "b")).isInstanceOf(OverrideNotFoundException.class);
             assertThatThrownBy(() -> service.setEnabled(ORG, id, true, "b"))

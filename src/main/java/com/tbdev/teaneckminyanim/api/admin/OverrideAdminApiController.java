@@ -131,8 +131,8 @@ public class OverrideAdminApiController {
                     + "imported row returns 409 NOT_MANUAL_OVERRIDE. Requires the overrides:write scope.")
     public ResponseEntity<ApiResponse<OverrideDto>> update(
             @Parameter(description = "Shul ID or slug", example = "bmob") @PathVariable String idOrSlug,
-            @Parameter(description = "Override ID (the id of an override from the list/create responses)",
-                    example = "4821") @PathVariable String eventId,
+            @Parameter(description = "Override ID: \"cal-<n>\" as in the schedule and these responses, or the bare number",
+                    example = "cal-4821") @PathVariable String eventId,
             @RequestBody OverridePatchRequest body) {
         Organization org = resolve(idOrSlug);
         TNMUser user = apiAuthorizationService.require(ApiScope.OVERRIDES_WRITE, org.getId());
@@ -158,7 +158,7 @@ public class OverrideAdminApiController {
                     + "Requires the overrides:write scope.")
     public ResponseEntity<ApiResponse<OverrideDeletedDto>> delete(
             @Parameter(description = "Shul ID or slug", example = "bmob") @PathVariable String idOrSlug,
-            @Parameter(description = "Override ID", example = "4821") @PathVariable String eventId) {
+            @Parameter(description = "Override ID: \"cal-<n>\" or the bare number", example = "cal-4821") @PathVariable String eventId) {
         Organization org = resolve(idOrSlug);
         apiAuthorizationService.require(ApiScope.OVERRIDES_WRITE, org.getId());
 
@@ -166,7 +166,9 @@ public class OverrideAdminApiController {
             manualOverrideService.delete(org.getId(), eventId);
             return null;
         });
-        return ResponseEntity.ok(ApiResponse.ok(new OverrideDeletedDto(true, eventId.trim())));
+        String bare = eventId.trim();
+        String deletedId = bare.startsWith(ManualOverrideService.ID_PREFIX) ? bare : ManualOverrideService.ID_PREFIX + bare;
+        return ResponseEntity.ok(ApiResponse.ok(new OverrideDeletedDto(true, deletedId)));
     }
 
     // ---------------------------------------------------------------------------------------------------------

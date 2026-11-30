@@ -410,6 +410,46 @@ class OverrideAdminApiIntegrationTest {
                 .andExpect(jsonPath("$.data.locationName").doesNotExist());
     }
 
+    @Test
+    void scheduleIdsAreAcceptedAndMatchTheCreateResponse() throws Exception {
+        String key = key("MGR1", Set.of(ApiScope.OVERRIDES_WRITE, ApiScope.SCHEDULE_READ), Set.of());
+
+        // A RULES row addressed by its public schedule id is a conflict, not a 404.
+        CalendarEvent rules = events.save(row("ORGA", EventSource.RULES, LocalTime.of(7, 0), MinyanType.SHACHARIS));
+        mvc.perform(api(patch(BASE + "/cal-" + rules.getId())).header("Authorization", bearer(key))
+                        .contentType("application/json").content("{\"enabled\":false}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("NOT_MANUAL_OVERRIDE"));
+        mvc.perform(api(delete(BASE + "/cal-" + rules.getId())).header("Authorization", bearer(key)))
+                .andExpect(status().isConflict());
+        mvc.perform(api(patch(BASE + "/cal-abc")).header("Authorization", bearer(key))
+                        .contentType("application/json").content("{\"enabled\":false}"))
+                .andExpect(status().isNotFound());
+
+        // The id returned by create is the id /schedule shows for that row.
+        MvcResult created = mvc.perform(api(post(BASE)).header("Authorization", bearer(key))
+                        .contentType("application/json")
+                        .content("{\"date\":\"%s\",\"startTime\":\"20:00\",\"minyanType\":\"MAARIV\"}".formatted(day)))
+                .andExpect(status().isCreated()).andReturn();
+        String id = body(created).at("/data/0/id").asText();
+        assertThat(id).startsWith("cal-");
+        assertThat(manualRowsInSchedule(key, day).get(0).get("id").asText()).isEqualTo(id);
+
+        // Both id forms address the same row.
+        String bare = id.substring("cal-".length());
+        mvc.perform(api(patch(BASE + "/" + bare)).header("Authorization", bearer(key))
+                        .contentType("application/json").content("{\"notes\":\"bare\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(id));
+        mvc.perform(api(patch(BASE + "/" + id)).header("Authorization", bearer(key))
+                        .contentType("application/json").content("{\"notes\":\"prefixed\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.notes").value("prefixed"));
+        mvc.perform(api(delete(BASE + "/" + bare)).header("Authorization", bearer(key)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(id));
+    }
+
     // --- helpers -----------------------------------------------------------------------------------------------
 
     private JsonNode schedule(String key, LocalDate date) throws Exception {
