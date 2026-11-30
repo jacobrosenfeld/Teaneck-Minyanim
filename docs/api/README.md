@@ -511,6 +511,45 @@ A partial body with any of `startTime`, `overrideMode`, `enabled`, `notes`, `loc
 **`DELETE /api/v1/organizations/{id}/overrides/{eventId}`** (scope `overrides:write`)
 `200` `{"data":{"deleted":true,"id":"cal-4821"}}`
 
+#### Batch overrides
+**`POST /api/v1/organizations/{id}/overrides/batch`** (scope `overrides:write`) creates many overrides at once, like the admin panel's Excel import. Each row has the same fields as a single create and may span a date range. Limits: 1 to 500 rows, at most 62 days per row and 2000 days in total.
+
+Semantics (the same as the panel import): for every `FULL_DAY_REPLACE` date, the shul's existing manual overrides on that date are deleted first; then every row is written, and a row with the same date, type and time as an existing override updates it in place. The batch is all-or-nothing: every row is validated first, and if any is invalid nothing is written. It runs in one transaction.
+
+```json
+{
+  "dryRun": false,
+  "rows": [
+    { "date": "2026-12-25", "startTime": "08:00", "minyanType": "SHACHARIS",
+      "overrideMode": "FULL_DAY_REPLACE", "locationId": "L1", "notes": "Christmas schedule" },
+    { "date": "2026-12-28", "endDate": "2026-12-31", "startTime": "18:45", "minyanType": "MINCHA",
+      "overrideMode": "ADDITIVE", "notes": "Early Mincha", "nusach": "ASHKENAZ" }
+  ]
+}
+```
+
+**Response `201`** (`200` when `dryRun` is `true`; a dry run writes nothing and its rows have no `id`):
+```json
+{ "data": { "rows": [
+    { "id": "cal-4821", "organizationId": "bmob", "date": "2026-12-25", "startTime": "08:00",
+      "minyanType": "SHACHARIS", "overrideMode": "FULL_DAY_REPLACE", "enabled": true,
+      "notes": "Christmas schedule", "locationId": "L1", "locationName": "Main Sanctuary",
+      "nusach": "ASHKENAZ", "editedBy": "gabbai", "editedAt": "2026-11-30T10:00:00" },
+    { "id": "cal-4822", "date": "2026-12-28", "...": "one row per day, in request order" }
+  ] },
+  "meta": { "created": 5, "updated": 0, "deleted": 2, "count": 5, "dryRun": false } }
+```
+`deleted` is the number of existing manual overrides removed by the `FULL_DAY_REPLACE` rows.
+
+**Invalid rows: `400 VALIDATION_ERROR`**, nothing written. The per-row problems are in `meta.errors` (`row` is the 1-based position in `rows`, `field` is the request field at fault when known):
+```json
+{ "error": { "code": "VALIDATION_ERROR", "message": "2 rows are invalid" },
+  "meta": { "errors": [
+    { "row": 2, "field": "startTime", "message": "Start time must be 24-hour HH:mm" },
+    { "row": 3, "field": "minyanType", "message": "Invalid minyan type" } ] } }
+```
+Over-limit requests (more than 500 rows, or 2000 days) return `400 VALIDATION_ERROR` with a plain message and no `meta.errors`.
+
 **Errors:** `400 VALIDATION_ERROR`; `404 NOT_FOUND` (event in another shul); `409 NOT_MANUAL_OVERRIDE` (the row is rules-generated or imported and cannot be changed here).
 
 ### Minyanim

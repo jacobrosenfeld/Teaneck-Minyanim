@@ -405,7 +405,7 @@ public class CalendarEventsAdminController {
                     : "system";
 
             SuperAdminOverrideXlsxService.ImportResult result =
-                    overrideXlsxService.importOrganizationWorkbook(orgId, file, username);
+                    manualOverrideService.importOrganizationWorkbook(orgId, file, username);
 
             if (result.hasErrors()) {
                 String topErrors = result.getErrors().stream().limit(3).collect(Collectors.joining(" | "));

@@ -450,6 +450,130 @@ class OverrideAdminApiIntegrationTest {
                 .andExpect(jsonPath("$.data.id").value(id));
     }
 
+    // --- batch -------------------------------------------------------------------------------------------------
+
+    private static final String BATCH = BASE + "/batch";
+
+    @Test
+    void batchCreatesRowsAcrossDatesAndReplacesFullDaysAndTheScheduleFollows() throws Exception {
+        String key = key("MGR1", Set.of(ApiScope.OVERRIDES_WRITE, ApiScope.SCHEDULE_READ), Set.of());
+        events.save(row("ORGA", EventSource.MANUAL, LocalTime.of(6, 0), MinyanType.SHACHARIS));
+        events.save(row("ORGA", EventSource.MANUAL, LocalTime.of(7, 0), MinyanType.SHACHARIS));
+        events.save(row("ORGB", EventSource.MANUAL, LocalTime.of(7, 0), MinyanType.SHACHARIS));
+
+        MvcResult result = mvc.perform(api(post(BATCH)).header("Authorization", bearer(key))
+                        .contentType("application/json")
+                        .content("""
+                                {"rows":[
+                                 {"date":"%s","startTime":"09:00","minyanType":"SHACHARIS","overrideMode":"FULL_DAY_REPLACE","locationId":"%s"},
+                                 {"date":"%s","endDate":"%s","startTime":"18:45","minyanType":"MINCHA","notes":"Early"}]}
+                                """.formatted(day, locationA, day.plusDays(1), day.plusDays(2))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.rows.length()").value(3))
+                .andExpect(jsonPath("$.meta.created").value(3))
+                .andExpect(jsonPath("$.meta.updated").value(0))
+                .andExpect(jsonPath("$.meta.deleted").value(2))
+                .andExpect(jsonPath("$.meta.count").value(3))
+                .andReturn();
+        String firstId = body(result).at("/data/rows/0/id").asText();
+        assertThat(firstId).startsWith("cal-");
+
+        // The two earlier manual rows on the replaced day are gone; the other shul's row is untouched.
+        JsonNode replaced = schedule(key, day);
+        assertThat(replaced).hasSize(1);
+        assertThat(replaced.get(0).get("id").asText()).isEqualTo(firstId);
+        assertThat(manualRowsInSchedule(key, day.plusDays(1))).hasSize(1);
+        assertThat(manualRowsInSchedule(key, day.plusDays(2))).hasSize(1);
+        assertThat(events.findAll()).filteredOn(e -> e.getOrganizationId().equals("ORGB")).hasSize(1);
+
+        // Sending a row again updates it in place.
+        mvc.perform(api(post(BATCH)).header("Authorization", bearer(key)).contentType("application/json")
+                        .content("{\"rows\":[{\"date\":\"%s\",\"startTime\":\"18:45\",\"minyanType\":\"MINCHA\"}]}"
+                                .formatted(day.plusDays(1))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.meta.created").value(0))
+                .andExpect(jsonPath("$.meta.updated").value(1));
+    }
+
+    @Test
+    void batchWithABadRowWritesNothingAndListsTheRows() throws Exception {
+        String key = key("MGR1", Set.of(ApiScope.OVERRIDES_WRITE), Set.of());
+        events.save(row("ORGA", EventSource.MANUAL, LocalTime.of(7, 0), MinyanType.SHACHARIS));
+
+        mvc.perform(api(post(BATCH)).header("Authorization", bearer(key)).contentType("application/json")
+                        .content("""
+                                {"rows":[
+                                 {"date":"%s","startTime":"09:00","minyanType":"SHACHARIS","overrideMode":"FULL_DAY_REPLACE"},
+                                 {"date":"%s","startTime":"25:99","minyanType":"MINCHA"},
+                                 {"date":"%s","startTime":"18:00","minyanType":"NOPE"}]}
+                                """.formatted(day, day, day)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"))
+                .andExpect(jsonPath("$.error.message").value("2 rows are invalid"))
+                .andExpect(jsonPath("$.meta.errors.length()").value(2))
+                .andExpect(jsonPath("$.meta.errors[0].row").value(2))
+                .andExpect(jsonPath("$.meta.errors[0].field").value("startTime"))
+                .andExpect(jsonPath("$.meta.errors[1].row").value(3))
+                .andExpect(jsonPath("$.meta.errors[1].field").value("minyanType"));
+
+        // Not even the FULL_DAY_REPLACE delete happened.
+        assertThat(events.findAll()).hasSize(1);
+    }
+
+    @Test
+    void batchDryRunWritesNothing() throws Exception {
+        String key = key("MGR1", Set.of(ApiScope.OVERRIDES_WRITE), Set.of());
+        events.save(row("ORGA", EventSource.MANUAL, LocalTime.of(7, 0), MinyanType.SHACHARIS));
+
+        mvc.perform(api(post(BATCH)).header("Authorization", bearer(key)).contentType("application/json")
+                        .content("""
+                                {"dryRun":true,"rows":[
+                                 {"date":"%s","startTime":"09:00","minyanType":"SHACHARIS","overrideMode":"FULL_DAY_REPLACE"},
+                                 {"date":"%s","endDate":"%s","startTime":"18:45","minyanType":"MINCHA"}]}
+                                """.formatted(day, day.plusDays(1), day.plusDays(2))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.meta.dryRun").value(true))
+                .andExpect(jsonPath("$.meta.created").value(3))
+                .andExpect(jsonPath("$.meta.deleted").value(1))
+                .andExpect(jsonPath("$.data.rows.length()").value(3))
+                .andExpect(jsonPath("$.data.rows[0].id").doesNotExist());
+
+        assertThat(events.findAll()).hasSize(1);
+        assertThat(events.findAll().get(0).getStartTime()).isEqualTo(LocalTime.of(7, 0));
+    }
+
+    @Test
+    void batchCapsAndAuthAreEnforced() throws Exception {
+        String key = key("MGR1", Set.of(ApiScope.OVERRIDES_WRITE), Set.of());
+        StringBuilder many = new StringBuilder("{\"rows\":[");
+        for (int i = 0; i < 501; i++) {
+            many.append(i == 0 ? "" : ",")
+                    .append("{\"date\":\"%s\",\"startTime\":\"09:00\",\"minyanType\":\"SHACHARIS\"}".formatted(day));
+        }
+        many.append("]}");
+        mvc.perform(api(post(BATCH)).header("Authorization", bearer(key)).contentType("application/json")
+                        .content(many.toString()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+        mvc.perform(api(post(BATCH)).header("Authorization", bearer(key)).contentType("application/json")
+                        .content("{\"rows\":[]}"))
+                .andExpect(status().isBadRequest());
+        assertThat(events.findAll()).isEmpty();
+
+        String one = "{\"rows\":[{\"date\":\"%s\",\"startTime\":\"09:00\",\"minyanType\":\"SHACHARIS\"}]}".formatted(day);
+        mvc.perform(api(post(BATCH)).contentType("application/json").content(one))
+                .andExpect(status().isUnauthorized());
+        String readOnly = key("MGR1", Set.of(ApiScope.SCHEDULE_READ), Set.of());
+        mvc.perform(api(post(BATCH)).header("Authorization", bearer(readOnly)).contentType("application/json").content(one))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("INSUFFICIENT_SCOPE"));
+        String other = key("MGR2", Set.of(ApiScope.OVERRIDES_WRITE), Set.of());
+        mvc.perform(api(post(BATCH)).header("Authorization", bearer(other)).contentType("application/json").content(one))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("FORBIDDEN"));
+        assertThat(events.findAll()).isEmpty();
+    }
+
     // --- helpers -----------------------------------------------------------------------------------------------
 
     private JsonNode schedule(String key, LocalDate date) throws Exception {

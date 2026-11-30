@@ -2,6 +2,9 @@ package com.tbdev.teaneckminyanim.api.admin;
 
 import com.tbdev.teaneckminyanim.api.ApiException;
 import com.tbdev.teaneckminyanim.api.dto.ApiResponse;
+import com.tbdev.teaneckminyanim.api.dto.admin.OverrideBatchDto;
+import com.tbdev.teaneckminyanim.api.dto.admin.OverrideBatchErrorDto;
+import com.tbdev.teaneckminyanim.api.dto.admin.OverrideBatchRequest;
 import com.tbdev.teaneckminyanim.api.dto.admin.OverrideCreateRequest;
 import com.tbdev.teaneckminyanim.api.dto.admin.OverrideDeletedDto;
 import com.tbdev.teaneckminyanim.api.dto.admin.OverrideDto;
@@ -120,6 +123,58 @@ public class OverrideAdminApiController {
         meta.put("created", result.created());
         meta.put("updated", result.updated());
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.ok(rows, meta));
+    }
+
+    @PostMapping("/batch")
+    @AdminAction("override.import")
+    @Operation(summary = "Create many manual overrides at once",
+            description = "The API equivalent of the admin panel's Excel import. Each row has the same fields as a "
+                    + "single create and may span a date range (at most 62 days per row, 500 rows and 2000 days per "
+                    + "batch). For every FULL_DAY_REPLACE date the shul's existing manual overrides on that date are "
+                    + "deleted first; then every row is written (the same date, type and time updates in place). "
+                    + "All rows are validated before anything is written: if any is invalid the whole batch is "
+                    + "rejected with 400 VALIDATION_ERROR and meta.errors lists each bad row (row = 1-based position, "
+                    + "field, message). With dryRun=true nothing is written and the response (200) shows what would "
+                    + "happen, with no ids. Written batches return 201. Requires the overrides:write scope.")
+    public ResponseEntity<ApiResponse<OverrideBatchDto>> batch(
+            @Parameter(description = "Shul ID or slug", example = "bmob") @PathVariable String idOrSlug,
+            @RequestBody OverrideBatchRequest body) {
+        Organization org = resolve(idOrSlug);
+        TNMUser user = apiAuthorizationService.require(ApiScope.OVERRIDES_WRITE, org.getId());
+        if (body == null || body.rows() == null || body.rows().isEmpty()) {
+            throw ApiException.validation("rows must contain at least one override");
+        }
+        boolean dryRun = Boolean.TRUE.equals(body.dryRun());
+
+        List<ManualOverrideService.BatchRow> rows = body.rows().stream()
+                .map(r -> r == null ? null : new ManualOverrideService.BatchRow(null, r.date(), r.endDate(),
+                        r.startTime(), r.minyanType(), r.overrideMode(), r.locationId(), r.locationName(),
+                        r.notes(), r.nusach(), r.enabled()))
+                .toList();
+
+        ManualOverrideService.BatchResult result = guard(() -> manualOverrideService.applyBatch(
+                org.getId(), rows, user.getUsername(), ManualOverrideService.BatchMode.ALL_OR_NOTHING, dryRun));
+
+        if (!result.errors().isEmpty()) {
+            List<OverrideBatchErrorDto> errors = result.errors().stream()
+                    .map(e -> new OverrideBatchErrorDto(e.row(), e.field(), e.message())).toList();
+            Map<String, Object> meta = new LinkedHashMap<>();
+            meta.put("errors", errors);
+            return ResponseEntity.badRequest().body(new ApiResponse<>(null, meta,
+                    new ApiResponse.ApiError(ApiException.VALIDATION_ERROR,
+                            errors.size() + (errors.size() == 1 ? " row is invalid" : " rows are invalid"))));
+        }
+
+        List<OverrideDto> dtos = result.events().stream()
+                .map(OverrideDto::from).map(d -> dryRun ? d.withoutId() : d).toList();
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("created", result.created());
+        meta.put("updated", result.updated());
+        meta.put("deleted", result.deleted());
+        meta.put("count", dtos.size());
+        meta.put("dryRun", dryRun);
+        return ResponseEntity.status(dryRun ? HttpStatus.OK : HttpStatus.CREATED)
+                .body(ApiResponse.ok(new OverrideBatchDto(dtos), meta));
     }
 
     @PatchMapping("/{eventId}")

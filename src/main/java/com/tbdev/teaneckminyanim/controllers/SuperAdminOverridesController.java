@@ -200,7 +200,7 @@ public class SuperAdminOverridesController {
                     : "super-admin";
 
             SuperAdminOverrideXlsxService.ImportResult result =
-                    superAdminOverrideXlsxService.importSuperAdminWorkbook(file, username);
+                    manualOverrideService.importSuperAdminWorkbook(file, username);
 
             if (result.hasErrors()) {
                 String topErrors = result.getErrors().stream().limit(3).collect(Collectors.joining(" | "));

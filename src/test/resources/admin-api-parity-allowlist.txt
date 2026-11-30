@@ -42,7 +42,6 @@ maintenance.reimport-all | pending | Phase 2: not yet in the Admin API
 maintenance.rematerialize-all | pending | Phase 2: not yet in the Admin API
 minyan.create | pending | Phase 2: not yet in the Admin API
 minyan.delete | pending | Phase 2: not yet in the Admin API
-override.import | pending | Phase 2: not yet in the Admin API
 settings.update | pending | Phase 2: not yet in the Admin API
 shul.create | pending | Phase 2: not yet in the Admin API
 shul.delete | pending | Phase 2: not yet in the Admin API

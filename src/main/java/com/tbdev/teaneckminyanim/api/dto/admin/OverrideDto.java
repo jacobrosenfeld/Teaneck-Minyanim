@@ -29,6 +29,12 @@ public record OverrideDto(
 
     private static final DateTimeFormatter HH_MM = DateTimeFormatter.ofPattern("HH:mm");
 
+    /** The same override without its id, for dry runs where the rows were never kept. */
+    public OverrideDto withoutId() {
+        return new OverrideDto(null, organizationId, date, startTime, minyanType, overrideMode, enabled, notes,
+                locationId, locationName, nusach, editedBy, editedAt);
+    }
+
     public static OverrideDto from(CalendarEvent event) {
         return new OverrideDto(
                 event.getId() == null ? null : ManualOverrideService.ID_PREFIX + event.getId(),
