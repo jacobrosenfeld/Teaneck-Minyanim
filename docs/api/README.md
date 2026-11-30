@@ -35,6 +35,7 @@
 | GET | `/api/v1/me` | bearer | any | Who the token belongs to |
 | GET | `/api/v1/organizations/{id}/overrides` | bearer | `schedule:read` | List manual overrides |
 | POST | `/api/v1/organizations/{id}/overrides` | bearer | `overrides:write` | Create overrides |
+| POST | `/api/v1/organizations/{id}/overrides/batch` | bearer | `overrides:write` | Create many overrides at once (all-or-nothing, `dryRun`) |
 | PATCH | `/api/v1/organizations/{id}/overrides/{eventId}` | bearer | `overrides:write` | Edit or toggle an override |
 | DELETE | `/api/v1/organizations/{id}/overrides/{eventId}` | bearer | `overrides:write` | Delete an override |
 | GET | `/api/v1/organizations/{id}/minyanim` | bearer | `schedule:read` | List minyanim (incl. disabled) |

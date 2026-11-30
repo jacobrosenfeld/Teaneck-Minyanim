@@ -60,6 +60,7 @@ Versioned JSON API at `/api/v1/` powering the mobile app and third-party consume
 | GET | `/api/v1/me` | any token | Current user, shuls, token kind, effective scopes |
 | GET | `/api/v1/organizations/{id}/overrides` | `schedule:read` | MANUAL overrides in a date range (max 62 days) |
 | POST | `/api/v1/organizations/{id}/overrides` | `overrides:write` | Create overrides (date range) |
+| POST | `/api/v1/organizations/{id}/overrides/batch` | `overrides:write` | Batch create, like the Excel import (≤500 rows, all-or-nothing, `dryRun`). Override ids are `cal-<n>`, the same as `/schedule` |
 | PATCH / DELETE | `/api/v1/organizations/{id}/overrides/{eventId}` | `overrides:write` | Edit, toggle or delete one MANUAL override (409 for RULES/IMPORTED) |
 | GET | `/api/v1/organizations/{id}/minyanim[/{minyanId}]` | `schedule:read` | Admin view of minyanim, including disabled ones and the 11-slot schedule |
 | PATCH | `/api/v1/organizations/{id}/minyanim/{minyanId}` | `minyanim:write` | Enable or disable, partial schedule, notes, location, nusach |
