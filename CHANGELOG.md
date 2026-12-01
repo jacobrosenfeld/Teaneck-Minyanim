@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.22.0] - 2026-12-01
+
+### Added
+- **Admin API authentication (#131, #261, #327)**: Admin endpoints take `Authorization: Bearer <token>`, and both kinds of token act as the same user as the admin panel, so the existing role and shul checks apply unchanged.
+  - **Personal API keys (`tnm_…`)**:
+    - Super admins create and revoke them on the new **API keys** page (`/admin/api-keys`). A key is shown once.
+    - Each key is either "same as owner" or limited to scopes: `schedule:read`, `overrides:write`, `minyanim:write`, `notifications:write`, `shul:write`. It can also be limited to some of the owner's shuls.
+    - A key can never do more than its owner can do right now. API keys cannot manage API keys.
+  - **Mobile app tokens**: a 15-minute access token (`tnmapp_…`) and a 30-day refresh token (`tnmrt_…`). The refresh token rotates on every use, and reusing an old one revokes the whole session.
+  - Keys and tokens are stored only as SHA-256 hashes. Every issue, use and rejection is recorded in the auth audit log.
+  - Disabling an account revokes all of its tokens and keys at once. Deleting it removes them.
+- **Mobile sign-in API (#131)**:
+  - App magic links that open the app through a universal link (`/app/auth/magic-link`), then `POST /api/v1/auth/magic-link/request` and `/exchange`.
+  - Native passkey sign-in with `POST /api/v1/auth/passkey/options` and `/verify`. It shares the website's passkeys. Challenges are stored in the database, single use, and expire after 5 minutes.
+  - `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout` and `GET /api/v1/me`.
+  - `/.well-known/apple-app-site-association` (`applinks` + `webcredentials`) and `/.well-known/assetlinks.json`, configured with `APP_APPLE_TEAM_ID`, `APP_IOS_BUNDLE_ID`, `APP_ANDROID_PACKAGE` and `APP_ANDROID_SHA256`. Both return 404 until set. Each Android fingerprint also becomes an allowed passkey origin.
+  - A fallback page for app links opened on a device without the app. It loads no scripts and never shows the token.
+- **Admin API endpoints (#261)**:
+  - **Overrides**: list, create, edit, toggle and delete manual overrides under `/api/v1/organizations/{id}/overrides`. Rules-generated and imported rows are never changed (409 `NOT_MANUAL_OVERRIDE`). Override ids are `cal-<n>`, the same ids `/schedule` returns.
+  - **Batch overrides**: `POST /api/v1/organizations/{id}/overrides/batch` creates up to 500 rows at once, like the Excel import. It is all-or-nothing with per-row errors, and `dryRun` validates without saving. The admin panel's Excel imports now use the same code.
+  - **Minyanim**: an admin view that includes disabled minyanim and the full 11-slot schedule, plus `PATCH` for enable/disable, a partial schedule, notes, location, nusach and WhatsApp.
+  - **Shul profile**: `PATCH /api/v1/organizations/{id}`.
+  - **Notifications**: create, edit, toggle and delete site-wide notifications, and list inactive ones (super admins only).
+  - Every change shows up in the public schedule immediately.
+- **Admin panel / API parity**: Each admin action lives in one service method (`ManualOverrideService`, `MinyanAdminService`, `ShulProfileService`, `NotificationService`), and the panel and the API both call it. Admin handlers and API endpoints carry a shared `@AdminAction` tag.
+  - `AdminApiParityTest` fails the build if an admin write route is untagged, if an action has neither an API endpoint nor an allowlist entry, or if an API endpoint lacks OpenAPI docs or `bearerAuth`.
+  - Current coverage: 57 admin actions, of which 12 are in the API, 40 are pending, 5 are browser-only by design, and 1 is API-only for now (single-row override editing, #322).
+- **API docs**: `docs/api/README.md` covers authentication, the sign-in flows, scopes, error codes, rate limits and every admin endpoint. `/api/docs` shows the new endpoints with the bearer scheme.
+
+### Changed
+- **Rate limits**: new per-IP limits of 10/min for `/api/v1/auth/**` and 30/min for API writes. The limiter now runs before bearer authentication, so invalid tokens are throttled too.
+- **Browser sessions** are ignored on `/api/v1`. API CORS allows `GET`/`POST`/`OPTIONS` only, without credentials.
+- **Overrides**: date ranges are capped at 62 days and notes at 1000 characters, in the admin panel as well. Toggling or deleting an override records who did it and when.
+- **Shul profile validation**, in the panel and the API:
+  - The URL slug must be lowercase letters, numbers and hyphens, and unique.
+  - Website and calendar URLs must be http(s).
+  - Colours must be hex.
+  - Text fields are limited to 255 characters.
+- **API keys page**: the shul limit is a searchable checklist, and the keys table shows two shul names plus "+N more".
+- **Trailing slashes**: any address ending in `/` (for example `/admin/api-keys/`) redirects to the same address without it, keeping the query string, instead of returning 404.
+- **Privacy policy**: describes the shul-admin sign-in records (app sessions, API key records, passkey challenges and the auth audit log) and how long they are kept.
+
+### Fixed
+- A shul's address is geocoded again when it changes. The old check compared the saved address with itself.
+- A minyan time the edit form can't read, or a location from another shul, now shows an error message instead of a server error or a 403.
+- Reloading the page after creating an API key no longer creates a second key.
+
+### Security
+- **Notification admin actions** (the page and create, update, toggle and delete) are limited to super admins. Before, any shul Manager could post to them.
+
+### Removed
+- The unused `ManualOverrideCsvImportService`.
+
 ## [1.21.0] - 2026-11-16
 
 ### Added
