@@ -59,8 +59,22 @@ class SuperAdminOverrideXlsxServiceTest {
     @Mock
     private LocationService locationService;
 
+    @Mock
+    private TNMUserService userService;
+
     @InjectMocks
     private SuperAdminOverrideXlsxService service;
+
+    /** The panel imports go through ManualOverrideService, which parses with the service above and writes the batch. */
+    private ManualOverrideService overrides;
+
+    @org.junit.jupiter.api.BeforeEach
+    void wireOverrides() {
+        org.mockito.Mockito.lenient().when(userService.canAccessOrganization(any())).thenReturn(true);
+        org.mockito.Mockito.lenient().when(userService.isSuperAdmin()).thenReturn(true);
+        overrides = new ManualOverrideService(
+                calendarEventRepository, organizationService, locationService, userService, service);
+    }
 
     @Test
     void buildTemplates_includeSelichosTypesInMinyanTypeDropdownLists() throws Exception {
@@ -96,7 +110,7 @@ class SuperAdminOverrideXlsxServiceTest {
                 any(), any(), any(), any(), any()))
                 .thenReturn(List.of());
 
-        SuperAdminOverrideXlsxService.ImportResult result = service.importOrganizationWorkbook(
+        SuperAdminOverrideXlsxService.ImportResult result = overrides.importOrganizationWorkbook(
                 ORG_ID,
                 multipartFile(orgWorkbook(
                         new String[]{"2026-06-07", "", "5:05 AM", "SELICHOS_SHACHARIS", "FULL_DAY_REPLACE", "Ogden Lower Level", "Selichot/Shacharit", "SEFARD", "true"})),
@@ -119,7 +133,7 @@ class SuperAdminOverrideXlsxServiceTest {
 
     @Test
     void importSuperAdminWorkbook_rejectsOrganizationWorkbookWithClearError() throws Exception {
-        SuperAdminOverrideXlsxService.ImportResult result = service.importSuperAdminWorkbook(
+        SuperAdminOverrideXlsxService.ImportResult result = overrides.importSuperAdminWorkbook(
                 multipartFile(orgWorkbook(
                         new String[]{"2026-06-07", "", "5:05 AM", "SELICHOS", "FULL_DAY_REPLACE", "Ogden Lower Level", "Sephardic Selichot", "SEFARD", "true"})),
                 "tester");
@@ -136,7 +150,7 @@ class SuperAdminOverrideXlsxServiceTest {
         Organization organization = organization();
         when(organizationService.findById(ORG_ID)).thenReturn(Optional.of(organization));
 
-        SuperAdminOverrideXlsxService.ImportResult result = service.importOrganizationWorkbook(
+        SuperAdminOverrideXlsxService.ImportResult result = overrides.importOrganizationWorkbook(
                 ORG_ID,
                 multipartFile(superWorkbook(
                         new String[]{ORG_NAME, "2026-06-07", "5:05 AM", "SELICHOS", "FULL_DAY_REPLACE", "Ogden Lower Level", "Sephardic Selichot", "SEFARD", "true"})),
@@ -160,7 +174,7 @@ class SuperAdminOverrideXlsxServiceTest {
                 any(), any(), any(), any(), any()))
                 .thenReturn(List.of());
 
-        SuperAdminOverrideXlsxService.ImportResult result = service.importOrganizationWorkbook(
+        SuperAdminOverrideXlsxService.ImportResult result = overrides.importOrganizationWorkbook(
                 ORG_ID,
                 multipartFile(orgWorkbook(
                         new String[]{"2026-06-07", "", "5:05 AM", "SELICHOS", "FULL_DAY_REPLACE", "Ogden Lower Level", "Sephardic Selichot", "SEFARD", "true"},
@@ -195,7 +209,7 @@ class SuperAdminOverrideXlsxServiceTest {
                 any(), any(), any(), any(), any()))
                 .thenReturn(List.of());
 
-        SuperAdminOverrideXlsxService.ImportResult result = service.importSuperAdminWorkbook(
+        SuperAdminOverrideXlsxService.ImportResult result = overrides.importSuperAdminWorkbook(
                 multipartFile(superWorkbook(
                         new String[]{ORG_NAME, "2026-06-07", "5:05 AM", "Selichot", "ADDITIVE", "Ogden Lower Level", "Sephardic Selichot", "SEFARD", "true"})),
                 "tester");
