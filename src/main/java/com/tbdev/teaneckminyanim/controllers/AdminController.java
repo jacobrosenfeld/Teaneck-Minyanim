@@ -91,6 +91,9 @@ public class AdminController {
     private MinyanAdminService minyanAdminService;
 
     @Autowired
+    private CalendarAdminService calendarAdminService;
+
+    @Autowired
     private LocationAdminService locationAdminService;
 
     @Autowired
@@ -2219,45 +2222,26 @@ public class AdminController {
             throw new AccessDeniedException("You do not have permission to access this page.");
         }
 
+        ModelAndView mv = new ModelAndView("redirect:/admin/" + orgId + "/calendar-entries");
         try {
-            Organization org = getOrganization(orgId);
-            if (org == null) {
-                ModelAndView mv = new ModelAndView("redirect:/admin/" + orgId + "/calendar-entries");
+            if (getOrganization(orgId) == null) {
                 mv.addObject("errorMessage", "Shul not found");
                 return mv;
             }
-
-            // Check if calendar URL is configured
-            if (org.getCalendar() == null || org.getCalendar().trim().isEmpty()) {
-                ModelAndView mv = new ModelAndView("redirect:/admin/" + orgId + "/calendar-entries");
-                mv.addObject("errorMessage", "No calendar URL configured");
-                return mv;
-            }
-
-            // Trigger import
-            com.tbdev.teaneckminyanim.service.calendar.CalendarImportService importService = 
-                    applicationContext.getBean(com.tbdev.teaneckminyanim.service.calendar.CalendarImportService.class);
-            
-            com.tbdev.teaneckminyanim.service.calendar.CalendarImportService.ImportResult result = 
-                    importService.importCalendarForOrganization(orgId);
-
-            ModelAndView mv = new ModelAndView("redirect:/admin/" + orgId + "/calendar-entries");
-            
-            if (result.success) {
+            CalendarAdminService.ImportOutcome result = calendarAdminService.importNow(orgId);
+            if (result.success()) {
                 mv.addObject("successMessage",
                         "Import successful: %d new, %d updated, %d duplicates skipped".formatted(
-                                result.newEntries, result.updatedEntries, result.duplicatesSkipped));
+                                result.newEntries(), result.updatedEntries(), result.duplicatesSkipped()));
             } else {
-                mv.addObject("errorMessage", "Import failed: " + result.errorMessage);
+                mv.addObject("errorMessage", "Import failed: " + result.errorMessage());
             }
-            
-            return mv;
-
+        } catch (IllegalArgumentException e) {
+            mv.addObject("errorMessage", e.getMessage());
         } catch (Exception e) {
-            ModelAndView mv = new ModelAndView("redirect:/admin/" + orgId + "/calendar-entries");
             mv.addObject("errorMessage", "Import error: " + e.getMessage());
-            return mv;
         }
+        return mv;
     }
 
     /**
@@ -2501,68 +2485,28 @@ public class AdminController {
         }
 
         try {
-            Organization org = getOrganization(orgId);
-            if (org == null) {
-                String message = "Shul not found";
-                if (ajaxRequest) {
-                    return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                            .body(Map.of("success", false, "message", message));
-                }
-                return buildCalendarEntriesRedirect(orgId, resolveReturnTo(returnTo, referer), "errorMessage", message);
+            if (getOrganization(orgId) == null) {
+                return entryProblem(ajaxRequest, HttpStatus.NOT_FOUND, "Shul not found", orgId, returnTo, referer);
             }
-
-            com.tbdev.teaneckminyanim.repo.OrganizationCalendarEntryRepository entryRepo = 
-                    applicationContext.getBean(com.tbdev.teaneckminyanim.repo.OrganizationCalendarEntryRepository.class);
-
-            Optional<com.tbdev.teaneckminyanim.model.OrganizationCalendarEntry> entryOpt = 
-                    entryRepo.findById(entryId);
-
-            if (entryOpt.isPresent()) {
-                com.tbdev.teaneckminyanim.model.OrganizationCalendarEntry entry = entryOpt.get();
-                
-                // Verify entry belongs to this organization
-                if (!entry.getOrganizationId().equals(orgId)) {
-                    throw new AccessDeniedException("Entry does not belong to this shul");
-                }
-
-                // Toggle enabled status
-                boolean enablingEntry = !entry.isEnabled();
-                entry.setEnabled(enablingEntry);
-                entry.setEnabledManuallySet(true);
-                if (enablingEntry && entry.isSourceDeleted()) {
-                    entry.setDuplicateReason(OrganizationCalendarEntry.SOURCE_RESTORED_REASON);
-                }
-                entryRepo.save(entry);
-                calendarMaterializationService.syncImportedEntryLive(entry);
-
-                String message = "Entry " + (entry.isEnabled() ? "enabled" : "disabled");
-                if (ajaxRequest) {
-                    Map<String, Object> body = new LinkedHashMap<>();
-                    body.put("success", true);
-                    body.put("message", message);
-                    body.put("entryId", entry.getId());
-                    body.put("enabled", entry.isEnabled());
-                    return ResponseEntity.ok(body);
-                }
-                return buildCalendarEntriesRedirect(orgId, resolveReturnTo(returnTo, referer), "successMessage", message);
-            } else {
-                String message = "Entry not found";
-                if (ajaxRequest) {
-                    return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                            .body(Map.of("success", false, "message", message));
-                }
-                return buildCalendarEntriesRedirect(orgId, resolveReturnTo(returnTo, referer), "errorMessage", message);
+            OrganizationCalendarEntry entry = calendarAdminService.toggleEntry(
+                    orgId, entryId, getCurrentUser().getUsername());
+            String message = "Entry " + (entry.isEnabled() ? "enabled" : "disabled");
+            if (ajaxRequest) {
+                Map<String, Object> body = new LinkedHashMap<>();
+                body.put("success", true);
+                body.put("message", message);
+                body.put("entryId", entry.getId());
+                body.put("enabled", entry.isEnabled());
+                return ResponseEntity.ok(body);
             }
-
+            return buildCalendarEntriesRedirect(orgId, resolveReturnTo(returnTo, referer), "successMessage", message);
+        } catch (CalendarEntryNotFoundException e) {
+            return entryProblem(ajaxRequest, HttpStatus.NOT_FOUND, "Entry not found", orgId, returnTo, referer);
         } catch (Exception e) {
             String message = (e.getMessage() != null && !e.getMessage().isBlank())
                     ? e.getMessage()
                     : "Entry update failed";
-            if (ajaxRequest) {
-                return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                        .body(Map.of("success", false, "message", message));
-            }
-            return buildCalendarEntriesRedirect(orgId, resolveReturnTo(returnTo, referer), "errorMessage", message);
+            return entryProblem(ajaxRequest, HttpStatus.BAD_REQUEST, message, orgId, returnTo, referer);
         }
     }
 
@@ -2590,62 +2534,12 @@ public class AdminController {
         }
 
         try {
-            Organization org = getOrganization(orgId);
-            if (org == null) {
-                String message = "Shul not found";
-                if (ajaxRequest) {
-                    return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                            .body(Map.of("success", false, "message", message));
-                }
-                return buildCalendarEntriesRedirect(orgId, resolveReturnTo(returnTo, referer), "errorMessage", message);
+            if (getOrganization(orgId) == null) {
+                return entryProblem(ajaxRequest, HttpStatus.NOT_FOUND, "Shul not found", orgId, returnTo, referer);
             }
-
-            com.tbdev.teaneckminyanim.repo.OrganizationCalendarEntryRepository entryRepo = 
-                    applicationContext.getBean(com.tbdev.teaneckminyanim.repo.OrganizationCalendarEntryRepository.class);
-
-            Optional<com.tbdev.teaneckminyanim.model.OrganizationCalendarEntry> entryOpt = 
-                    entryRepo.findById(entryId);
-
-            if (entryOpt.isEmpty()) {
-                String message = "Entry not found";
-                if (ajaxRequest) {
-                    return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                            .body(Map.of("success", false, "message", message));
-                }
-                return buildCalendarEntriesRedirect(orgId, resolveReturnTo(returnTo, referer), "errorMessage", message);
-            }
-            com.tbdev.teaneckminyanim.model.OrganizationCalendarEntry entry = entryOpt.get();
-
-            // Verify entry belongs to this organization
-            if (!entry.getOrganizationId().equals(orgId)) {
-                throw new AccessDeniedException("Entry does not belong to this shul");
-            }
-
-            String successMessage;
-            if (locationId != null && !locationId.isEmpty()) {
-                LocationService locationService = applicationContext.getBean(LocationService.class);
-                Location location = locationService.findById(locationId);
-                if (location == null || !orgId.equals(location.getOrganizationId())) {
-                    String message = "Location not found";
-                    if (ajaxRequest) {
-                        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                                .body(Map.of("success", false, "message", message));
-                    }
-                    return buildCalendarEntriesRedirect(orgId, resolveReturnTo(returnTo, referer), "errorMessage", message);
-                }
-                entry.setLocation(location.getName());
-                successMessage = "Location updated";
-            } else {
-                entry.setLocation(null);
-                successMessage = "Location cleared";
-            }
-
-            entry.setLocationManuallyEdited(true);
-            entry.setManuallyEditedBy(getCurrentUser().getUsername());
-            entry.setManuallyEditedAt(java.time.LocalDateTime.now());
-            entryRepo.save(entry);
-            calendarMaterializationService.syncImportedEntryLive(entry);
-
+            OrganizationCalendarEntry entry = calendarAdminService.setEntryLocation(
+                    orgId, entryId, locationId, getCurrentUser().getUsername());
+            String successMessage = entry.getLocation() != null ? "Location updated" : "Location cleared";
             if (ajaxRequest) {
                 Map<String, Object> body = new LinkedHashMap<>();
                 body.put("success", true);
@@ -2656,17 +2550,14 @@ public class AdminController {
                 return ResponseEntity.ok(body);
             }
             return buildCalendarEntriesRedirect(orgId, resolveReturnTo(returnTo, referer), "successMessage", successMessage);
-
+        } catch (CalendarEntryNotFoundException e) {
+            return entryProblem(ajaxRequest, HttpStatus.NOT_FOUND, "Entry not found", orgId, returnTo, referer);
         } catch (Exception e) {
             String message = (e.getMessage() != null && !e.getMessage().isBlank())
                     ? e.getMessage()
                     : "Location update failed";
             log.error("Error updating location for entry {}: {}", entryId, message, e);
-            if (ajaxRequest) {
-                return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                        .body(Map.of("success", false, "message", message));
-            }
-            return buildCalendarEntriesRedirect(orgId, resolveReturnTo(returnTo, referer), "errorMessage", message);
+            return entryProblem(ajaxRequest, HttpStatus.BAD_REQUEST, message, orgId, returnTo, referer);
         }
     }
 
@@ -2681,42 +2572,29 @@ public class AdminController {
         }
 
         try {
-            Organization org = getOrganization(orgId);
-            if (org == null) {
+            if (getOrganization(orgId) == null) {
                 return new RedirectView("/admin/" + orgId + "/calendar-entries?errorMessage=Shul+not+found");
             }
-
-            // Delete all existing entries for this organization
-            com.tbdev.teaneckminyanim.repo.OrganizationCalendarEntryRepository entryRepo = 
-                    applicationContext.getBean(com.tbdev.teaneckminyanim.repo.OrganizationCalendarEntryRepository.class);
-            
-            List<com.tbdev.teaneckminyanim.model.OrganizationCalendarEntry> existingEntries = 
-                    entryRepo.findByOrganizationIdOrderByDateDesc(orgId);
-            
-            entryRepo.deleteAll(existingEntries);
-            long deletedMaterialized = calendarMaterializationService.clearImportedEventsForOrganization(orgId);
-            log.info("Deleted {} existing entries and {} imported materialized rows for organization {}",
-                    existingEntries.size(), deletedMaterialized, orgId);
-
-            // Trigger fresh import
-            com.tbdev.teaneckminyanim.service.calendar.CalendarImportService importService = 
-                    applicationContext.getBean(com.tbdev.teaneckminyanim.service.calendar.CalendarImportService.class);
-            
-            com.tbdev.teaneckminyanim.service.calendar.CalendarImportService.ImportResult result = 
-                    importService.importCalendarForOrganization(orgId);
-
-            if (result.success) {
-                return new RedirectView("/admin/" + orgId + "/calendar-entries?successMessage=Reimport+complete:+" 
-                        + result.newEntries + "+entries+imported");
-            } else {
-                return new RedirectView("/admin/" + orgId + "/calendar-entries?errorMessage=Reimport+failed:+" 
-                        + result.errorMessage);
+            CalendarAdminService.ImportOutcome result = calendarAdminService.reimportAll(orgId);
+            if (result.success()) {
+                return new RedirectView("/admin/" + orgId + "/calendar-entries?successMessage=Reimport+complete:+"
+                        + result.newEntries() + "+entries+imported");
             }
-
+            return new RedirectView("/admin/" + orgId + "/calendar-entries?errorMessage=Reimport+failed:+"
+                    + result.errorMessage());
         } catch (Exception e) {
             log.error("Error reimporting calendar for organization {}: {}", orgId, e.getMessage(), e);
             return new RedirectView("/admin/" + orgId + "/calendar-entries?errorMessage=Reimport+failed:+" + e.getMessage());
         }
+    }
+
+    /** An entry-action problem as JSON (AJAX) or as a redirect with an error message. */
+    private Object entryProblem(boolean ajaxRequest, HttpStatus status, String message,
+                                String orgId, String returnTo, String referer) {
+        if (ajaxRequest) {
+            return ResponseEntity.status(status).body(Map.of("success", false, "message", message));
+        }
+        return buildCalendarEntriesRedirect(orgId, resolveReturnTo(returnTo, referer), "errorMessage", message);
     }
 
     @Autowired
