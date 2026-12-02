@@ -83,6 +83,14 @@ public class CalendarAdminService {
         return entry;
     }
 
+    /** Flips an entry's enabled state (the admin panel's toggle button). */
+    @Transactional
+    public OrganizationCalendarEntry toggleEntry(String orgId, Long entryId, String editedBy) {
+        requireAccess(orgId);
+        OrganizationCalendarEntry entry = requireEntry(orgId, entryId);
+        return setEntryEnabled(orgId, entryId, !entry.isEnabled(), editedBy);
+    }
+
     /**
      * Sets an entry's location to one of the shul's locations, or clears it when {@code locationId} is null or
      * blank. Marks the location as manually edited so imports leave it alone.
