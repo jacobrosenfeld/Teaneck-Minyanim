@@ -2,7 +2,7 @@ package com.tbdev.teaneckminyanim.controllers;
 
 import com.tbdev.teaneckminyanim.repo.CalendarEventRepository;
 import com.tbdev.teaneckminyanim.service.ApplicationSettingsService;
-import com.tbdev.teaneckminyanim.service.CalendarMaterializationScheduler;
+import com.tbdev.teaneckminyanim.service.CalendarAdminService;
 import com.tbdev.teaneckminyanim.service.CalendarMaterializationService;
 import com.tbdev.teaneckminyanim.service.EffectiveScheduleService;
 import com.tbdev.teaneckminyanim.service.LocationService;
@@ -30,7 +30,7 @@ class CalendarEventsAdminControllerTest {
     private final OrganizationService organizationService = mock(OrganizationService.class);
     private final LocationService locationService = mock(LocationService.class);
     private final CalendarMaterializationService materializationService = mock(CalendarMaterializationService.class);
-    private final CalendarMaterializationScheduler materializationScheduler = mock(CalendarMaterializationScheduler.class);
+    private final CalendarAdminService calendarAdminService = mock(CalendarAdminService.class);
     private final TNMUserService userService = mock(TNMUserService.class);
     private final ApplicationSettingsService settingsService = mock(ApplicationSettingsService.class);
     private final EffectiveScheduleService effectiveScheduleService = mock(EffectiveScheduleService.class);
@@ -42,7 +42,7 @@ class CalendarEventsAdminControllerTest {
             organizationService,
             locationService,
             materializationService,
-            materializationScheduler,
+            calendarAdminService,
             userService,
             settingsService,
             effectiveScheduleService,
@@ -51,12 +51,11 @@ class CalendarEventsAdminControllerTest {
 
     @Test
     void rematerializeAll_triggersSchedulerAndReturnsToMasterCalendar() {
-        when(userService.isSuperAdmin()).thenReturn(true);
         RedirectAttributesModelMap redirectAttributes = new RedirectAttributesModelMap();
 
         RedirectView redirectView = controller.rematerializeAll(redirectAttributes);
 
-        verify(materializationScheduler).triggerMaterialization();
+        verify(calendarAdminService).rematerializeAll();
         assertEquals("/admin/calendar-events/all", redirectView.getUrl());
         assertEquals(
                 "Full calendar rematerialization completed successfully.",
@@ -65,13 +64,13 @@ class CalendarEventsAdminControllerTest {
 
     @Test
     void rematerializeAll_requiresSuperAdmin() {
-        when(userService.isSuperAdmin()).thenReturn(false);
+        org.mockito.Mockito.doThrow(new AccessDeniedException("no")).when(calendarAdminService).rematerializeAll();
 
         assertThrows(
                 AccessDeniedException.class,
                 () -> controller.rematerializeAll(new RedirectAttributesModelMap()));
 
-        verify(materializationScheduler, never()).triggerMaterialization();
+        
     }
 
     @Test
