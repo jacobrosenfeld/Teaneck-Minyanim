@@ -187,4 +187,139 @@ class MinyanAdminServiceTest {
         verify(minyanService, never()).findById(any());
         verify(minyanService, never()).update(any());
     }
+
+    // --- create and delete -----------------------------------------------------------------------------
+
+    private static Map<MinyanDay, MinyanTime> allSlots() {
+        Map<MinyanDay, MinyanTime> slots = new EnumMap<>(MinyanDay.class);
+        for (MinyanDay day : MinyanDay.values()) {
+            slots.put(day, new MinyanTime());
+        }
+        slots.put(MinyanDay.SUNDAY, new MinyanTime("T8:0:0:0"));
+        slots.put(MinyanDay.MONDAY, new MinyanTime("RNETZ:-5"));
+        return slots;
+    }
+
+    private MinyanCreateCommand create(MinyanType type, String locationId, Nusach nusach, Boolean enabled,
+                                       Map<MinyanDay, MinyanTime> slots) {
+        return new MinyanCreateCommand(type, locationId, nusach, "  Notes ", "", enabled, slots);
+    }
+
+    private void shul(Nusach nusach) {
+        when(organizationService.findById("ORG-A")).thenReturn(java.util.Optional.of(
+                com.tbdev.teaneckminyanim.model.Organization.builder().id("ORG-A").name("A").orgColor("#111111").nusach(nusach).build()));
+        when(minyanService.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+    }
+
+    @Test
+    void createSavesThenSyncsRules() {
+        shul(Nusach.SEFARD);
+
+        Minyan created = service.create("ORG-A", create(MinyanType.MINCHA, "LOC-A", Nusach.ARIZAL, null, allSlots()));
+
+        assertEquals(MinyanType.MINCHA, created.getType());
+        assertEquals("LOC-A", created.getLocationId());
+        assertEquals("ORG-A", created.getOrganizationId());
+        assertEquals("T8:0:0:0", created.getStartTime1());
+        assertEquals("RNETZ:-5", created.getStartTime2());
+        assertEquals("NM", created.getStartTime7());
+        assertEquals(Nusach.ARIZAL, created.getNusach());
+        assertTrue(created.isEnabled());
+        assertEquals("  Notes ", created.getNotes());
+        assertNull(created.getWhatsapp());
+        InOrder order = inOrder(minyanService, materialization);
+        order.verify(minyanService).save(created);
+        order.verify(materialization).syncRulesForOrganizationLive("ORG-A");
+    }
+
+    @Test
+    void createWithoutNusachUsesTheShulsNusach() {
+        shul(Nusach.SEFARD);
+
+        Minyan created = service.create("ORG-A", create(MinyanType.SHACHARIS, "LOC-A", null, true, allSlots()));
+
+        assertEquals(Nusach.SEFARD, created.getNusach());
+    }
+
+    @Test
+    void createWithoutNusachAndShulNusachFallsBackToUnspecified() {
+        shul(null);
+
+        Minyan created = service.create("ORG-A", create(MinyanType.SHACHARIS, "LOC-A", null, true, allSlots()));
+
+        assertEquals(Nusach.UNSPECIFIED, created.getNusach());
+    }
+
+    @Test
+    void createCanBeDisabled() {
+        shul(Nusach.ASHKENAZ);
+
+        Minyan created = service.create("ORG-A", create(MinyanType.SHACHARIS, "LOC-A", null, false, allSlots()));
+
+        assertFalse(created.isEnabled());
+        verify(materialization).syncRulesForOrganizationLive("ORG-A");
+    }
+
+    @Test
+    void createValidatesBeforeSavingAnything() {
+        shul(Nusach.ASHKENAZ);
+        Map<MinyanDay, MinyanTime> missingSlot = allSlots();
+        missingSlot.remove(MinyanDay.CHANUKA);
+        Map<MinyanDay, MinyanTime> invalidSlot = allSlots();
+        invalidSlot.put(MinyanDay.FRIDAY, new MinyanTime("garbage"));
+
+        assertThrows(IllegalArgumentException.class, () -> service.create("ORG-A", create(null, "LOC-A", null, true, allSlots())));
+        assertThrows(IllegalArgumentException.class, () -> service.create("ORG-A", create(MinyanType.MINCHA, null, null, true, allSlots())));
+        assertThrows(IllegalArgumentException.class, () -> service.create("ORG-A", create(MinyanType.MINCHA, " ", null, true, allSlots())));
+        assertThrows(IllegalArgumentException.class, () -> service.create("ORG-A", create(MinyanType.MINCHA, "NOPE", null, true, allSlots())));
+        assertThrows(IllegalArgumentException.class, () -> service.create("ORG-A", create(MinyanType.MINCHA, "LOC-B", null, true, allSlots())));
+        assertThrows(IllegalArgumentException.class, () -> service.create("ORG-A", create(MinyanType.MINCHA, "LOC-A", null, true, missingSlot)));
+        assertThrows(IllegalArgumentException.class, () -> service.create("ORG-A", create(MinyanType.MINCHA, "LOC-A", null, true, null)));
+        assertThrows(IllegalArgumentException.class, () -> service.create("ORG-A",
+                new MinyanCreateCommand(MinyanType.MINCHA, "LOC-A", null, "x".repeat(256), null, true, allSlots())));
+        assertThrows(IllegalArgumentException.class, () -> service.create("ORG-A",
+                new MinyanCreateCommand(MinyanType.MINCHA, "LOC-A", null, null, "x".repeat(256), true, allSlots())));
+        verify(minyanService, never()).save(any());
+        verify(materialization, never()).syncRulesForOrganizationLive(any());
+    }
+
+    @Test
+    void createWithoutShulAccessIsDenied() {
+        when(userService.canAccessOrganization("ORG-B")).thenReturn(false);
+
+        assertThrows(AccessDeniedException.class,
+                () -> service.create("ORG-B", create(MinyanType.MINCHA, "LOC-B", null, true, allSlots())));
+        verify(minyanService, never()).save(any());
+    }
+
+    @Test
+    void deleteRemovesThenSyncsRules() {
+        Minyan deleted = service.delete("ORG-A", "M1");
+
+        assertEquals("M1", deleted.getId());
+        InOrder order = inOrder(minyanService, materialization);
+        order.verify(minyanService).delete(minyan);
+        order.verify(materialization).syncRulesForOrganizationLive("ORG-A");
+    }
+
+    @Test
+    void deleteOfAnotherShulsOrMissingMinyanIsNotFound() {
+        Minyan other = new Minyan();
+        other.setId("M-B");
+        other.setOrganizationId("ORG-B");
+        when(minyanService.findById("M-B")).thenReturn(other);
+
+        assertThrows(MinyanAdminService.MinyanNotFoundException.class, () -> service.delete("ORG-A", "M-B"));
+        assertThrows(MinyanAdminService.MinyanNotFoundException.class, () -> service.delete("ORG-A", "NOPE"));
+        verify(minyanService, never()).delete(any());
+        verify(materialization, never()).syncRulesForOrganizationLive(any());
+    }
+
+    @Test
+    void deleteWithoutShulAccessIsDenied() {
+        when(userService.canAccessOrganization("ORG-B")).thenReturn(false);
+
+        assertThrows(AccessDeniedException.class, () -> service.delete("ORG-B", "M1"));
+        verify(minyanService, never()).delete(any());
+    }
 }
