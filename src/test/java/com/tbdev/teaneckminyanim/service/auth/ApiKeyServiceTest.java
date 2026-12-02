@@ -220,7 +220,7 @@ class ApiKeyServiceTest {
         assertEquals(ApiScope.SHUL_WRITE, ApiScope.fromValue("SHUL_WRITE"));
         assertEquals("schedule:read", ApiScope.SCHEDULE_READ.value());
         assertThrows(IllegalArgumentException.class, () -> ApiScope.fromValue("admin:all"));
-        assertEquals(5, EnumSet.allOf(ApiScope.class).size());
+        assertEquals(6, EnumSet.allOf(ApiScope.class).size());
     }
 
     static TNMUser user(String id, String username, String organizationId, Role role) {

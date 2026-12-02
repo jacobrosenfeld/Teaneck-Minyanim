@@ -42,6 +42,12 @@
 | GET | `/api/v1/organizations/{id}/minyanim/{minyanId}` | bearer | `schedule:read` | One minyan |
 | PATCH | `/api/v1/organizations/{id}/minyanim/{minyanId}` | bearer | `minyanim:write` | Edit, enable or disable a minyan |
 | PATCH | `/api/v1/organizations/{id}` | bearer | `shul:write` | Edit shul details |
+| GET | `/api/v1/organizations/{id}/calendar-entries?start&end` | bearer | `schedule:read` | List imported calendar entries (incl. disabled) |
+| PATCH | `/api/v1/organizations/{id}/calendar-entries/{entryId}` | bearer | `calendar:write` | Enable, disable or relocate an imported entry |
+| POST | `/api/v1/organizations/{id}/calendar/import` | bearer (Manager) | `calendar:write` | Import the shul's calendar now (slow) |
+| POST | `/api/v1/organizations/{id}/calendar/reimport-all` | bearer (Manager) | `calendar:write` | Delete and reimport (slow) |
+| POST | `/api/v1/organizations/{id}/calendar/rematerialize` | bearer | `calendar:write` | Rebuild the shul's calendar |
+| POST | `/api/v1/calendar/rematerialize-all` | bearer (super admin) | `calendar:write` | Rebuild every shul's calendar (slow) |
 | GET | `/api/v1/notifications?includeInactive=true` | bearer (super admin) | `notifications:write` | All announcements |
 | POST | `/api/v1/notifications` | bearer (super admin) | `notifications:write` | Create an announcement |
 | PATCH | `/api/v1/notifications/{id}` | bearer (super admin) | `notifications:write` | Edit or toggle |
@@ -107,6 +113,7 @@ Super admins create keys on **`/admin/api-keys`**. The full key is shown **once*
 | `minyanim:write` | Enable, disable and edit minyanim |
 | `notifications:write` | Create, edit, toggle and delete announcements (also needs a super admin owner and an unrestricted key) |
 | `shul:write` | Edit shul profile details |
+| `calendar:write` | Import the shul calendar, enable or disable and relocate imported entries, and rebuild the calendar |
 
 Mobile access tokens and keys created as "same as owner" hold every scope. **Effective permission = the token's scopes ∩ what its owner can do right now.** It is checked live on every request, so a key can never do more than its owner, and demoting an owner narrows their keys immediately.
 
@@ -587,6 +594,40 @@ Every field is optional, and `schedule` may hold any subset of slots. The change
   "calendarUrl": "https://example.com/cal.ics", "useScrapedCalendar": false }
 ```
 All fields are optional. Returns `200` ShulAdminDto: `id, name, slug, color, nusach, nusachDisplay, address, websiteUrl, whatsapp, calendarUrl, useScrapedCalendar, enabled, latitude, longitude`. A duplicate slug or invalid color returns `400 VALIDATION_ERROR`.
+
+### Calendar
+Imported calendar entries and the materialized calendar. The import endpoints are **synchronous**: they fetch the shul's external calendar (30 second timeout) before answering, so allow tens of seconds.
+
+**`GET /api/v1/organizations/{id}/calendar-entries?start=2026-12-01&end=2026-12-31`** (scope `schedule:read`) lists imported entries with a date in the range (inclusive, at most 62 days; both params required), including disabled ones and ones the source calendar dropped.
+```json
+{ "data": [{ "id": "1042", "date": "2026-12-14", "startTime": "18:45", "title": "Mincha/Maariv",
+  "classification": "MINCHA_MAARIV", "enabled": true, "enabledManuallySet": false, "location": "Main Sanctuary",
+  "locationManuallyEdited": false, "notes": "Shkiya: 4:38 PM", "sourceDeleted": false }],
+  "meta": { "start": "2026-12-01", "end": "2026-12-31", "count": 1 } }
+```
+`editedBy` and `editedAt` appear once an admin has edited the location by hand. Null fields are omitted.
+
+**`PATCH /api/v1/organizations/{id}/calendar-entries/{entryId}`** (scope `calendar:write`)
+```json
+{ "enabled": false, "locationId": "LOC-A2" }
+```
+Send `enabled` and/or `locationId` (at least one). `enabled` shows or hides the entry on the public schedule and is remembered, so later imports keep it; enabling an entry the source calendar dropped restores it. `locationId` must be one of the shul's locations, and `""` clears it; a set location is protected from later imports. The public schedule updates immediately. Returns `200` with the entry (shape above). An empty body, unknown fields or a location of another shul return `400 VALIDATION_ERROR`; an entry that is missing or belongs to another shul returns `404 NOT_FOUND`.
+
+**`POST /api/v1/organizations/{id}/calendar/import`** (scope `calendar:write`, Manager role or super admin) imports the shul's calendar now. Body: none.
+```json
+{ "data": { "totalParsed": 42, "newEntries": 4, "updatedEntries": 35, "duplicatesSkipped": 1,
+  "disabledMissingEntries": 2, "deletedEntries": 0, "deletedMaterializedEvents": 0 } }
+```
+A shul with no calendar URL returns `400 VALIDATION_ERROR` ("This shul has no calendar URL configured"). A plain user gets `403 FORBIDDEN`. If the calendar cannot be fetched or read the response is `502 IMPORT_FAILED` ("Calendar import failed: ...").
+
+**`POST /api/v1/organizations/{id}/calendar/reimport-all`** (scope `calendar:write`, Manager role or super admin) deletes every imported entry of the shul, including manual enable/disable and location edits, then imports afresh. The response has the same shape as import, with `deletedEntries` and `deletedMaterializedEvents` filled in. It is not atomic: on `502 IMPORT_FAILED` the entries are already deleted. A missing calendar URL is rejected before anything is deleted.
+
+**`POST /api/v1/organizations/{id}/calendar/rematerialize`** (scope `calendar:write`) rebuilds the shul's materialized calendar for the rolling window. Manual overrides and imported events are kept.
+```json
+{ "data": { "organizationId": "ORGA", "windowStart": "2026-11-11", "windowEnd": "2027-01-27" } }
+```
+
+**`POST /api/v1/calendar/rematerialize-all`** (scope `calendar:write`, super admin owner, unrestricted key) rebuilds every shul. Slow. Same response without `organizationId`. A non-super-admin gets `403 FORBIDDEN`.
 
 ### Notifications (announcements)
 Site-wide, so they need a **super admin** owner with the `notifications:write` scope, and a shul-restricted key returns `403 FORBIDDEN`.
