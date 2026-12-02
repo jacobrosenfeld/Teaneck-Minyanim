@@ -4,13 +4,16 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.tbdev.teaneckminyanim.api.ApiException;
 import com.tbdev.teaneckminyanim.api.OpenApiConfig;
 import com.tbdev.teaneckminyanim.api.dto.ApiResponse;
+import com.tbdev.teaneckminyanim.api.dto.admin.LocationDeletedDto;
 import com.tbdev.teaneckminyanim.api.dto.admin.MinyanAdminDto;
+import com.tbdev.teaneckminyanim.api.dto.admin.MinyanCreateRequest;
 import com.tbdev.teaneckminyanim.api.dto.admin.MinyanPatchRequest;
 import com.tbdev.teaneckminyanim.enums.ApiScope;
 import com.tbdev.teaneckminyanim.model.Minyan;
 import com.tbdev.teaneckminyanim.model.Organization;
 import com.tbdev.teaneckminyanim.security.AdminAction;
 import com.tbdev.teaneckminyanim.service.MinyanAdminService;
+import com.tbdev.teaneckminyanim.service.MinyanCreateCommand;
 import com.tbdev.teaneckminyanim.service.MinyanUpdateCommand;
 import com.tbdev.teaneckminyanim.service.OrganizationService;
 import com.tbdev.teaneckminyanim.service.auth.ApiAuthorizationService;
@@ -22,7 +25,10 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -40,6 +46,8 @@ import java.util.Map;
  * GET   /api/v1/organizations/{idOrSlug}/minyanim              list, including disabled (schedule:read)
  * GET   /api/v1/organizations/{idOrSlug}/minyanim/{minyanId}   one minyan (schedule:read)
  * PATCH /api/v1/organizations/{idOrSlug}/minyanim/{minyanId}   enable/disable and/or edit (minyanim:write)
+ * POST  /api/v1/organizations/{idOrSlug}/minyanim              create (minyanim:write)
+ * DELETE /api/v1/organizations/{idOrSlug}/minyanim/{minyanId}   delete (minyanim:write)
  * </pre>
  */
 @RestController
@@ -123,6 +131,54 @@ public class MinyanAdminApiController {
                     body.hasUpdateFields() ? command : null));
         }
         return ResponseEntity.ok(ApiResponse.ok(toDto(org, result)));
+    }
+
+    @PostMapping
+    @AdminAction("minyan.create")
+    @Operation(summary = "Create a minyan",
+            description = "`type` and `locationId` are required (the location must belong to the shul). `schedule` may hold any of the "
+                    + "11 slots; a slot you leave out means no minyan that day. A slot is FIXED (`time` HH:mm), DYNAMIC or ROUNDED "
+                    + "(`zman` and `offsetMinutes` from -240 to 240) or NONE. `nusach` defaults to the shul's nusach, `enabled` to true. "
+                    + "The public schedule updates immediately. Requires the minyanim:write scope.")
+    @ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "201", description = "The new minyan"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "VALIDATION_ERROR: bad type, location, slot, nusach or text"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "UNAUTHENTICATED or INVALID_TOKEN"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "INSUFFICIENT_SCOPE or FORBIDDEN"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "NOT_FOUND: unknown or disabled shul")
+    })
+    public ResponseEntity<ApiResponse<MinyanAdminDto>> create(
+            @Parameter(description = "Shul ID or slug", example = "bmob") @PathVariable String idOrSlug,
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(schema = @Schema(implementation = MinyanCreateRequest.class)))
+            @RequestBody JsonNode rawBody) {
+        Organization org = authorize(ApiScope.MINYANIM_WRITE, idOrSlug);
+        MinyanCreateRequest body = StrictJsonBody.read(rawBody, MinyanCreateRequest.class);
+        MinyanCreateCommand command;
+        try {
+            command = body.toCommand();
+        } catch (IllegalArgumentException e) {
+            throw ApiException.validation(e.getMessage());
+        }
+        Minyan created = translate(() -> minyanAdminService.create(org.getId(), command));
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.ok(toDto(org, created)));
+    }
+
+    @DeleteMapping("/{minyanId}")
+    @AdminAction("minyan.delete")
+    @Operation(summary = "Delete a minyan",
+            description = "Removes the minyan rule; the public schedule updates immediately. Requires the minyanim:write scope.")
+    @ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Deleted: {deleted:true, id}"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "UNAUTHENTICATED or INVALID_TOKEN"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "INSUFFICIENT_SCOPE or FORBIDDEN"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "NOT_FOUND: unknown shul, or no such minyan in this shul")
+    })
+    public ResponseEntity<ApiResponse<LocationDeletedDto>> delete(
+            @Parameter(description = "Shul ID or slug", example = "bmob") @PathVariable String idOrSlug,
+            @Parameter(description = "Minyan ID") @PathVariable String minyanId) {
+        Organization org = authorize(ApiScope.MINYANIM_WRITE, idOrSlug);
+        Minyan deleted = translate(() -> minyanAdminService.delete(org.getId(), minyanId));
+        return ResponseEntity.ok(ApiResponse.ok(new LocationDeletedDto(true, deleted.getId())));
     }
 
     private MinyanAdminDto toDto(Organization org, Minyan minyan) {

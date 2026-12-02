@@ -527,6 +527,11 @@ class AdminControllerAuthorizationTest {
         otherOrgMinyan.setOrganizationId("org-b");
         when(minyanService.findById("minyan-b")).thenReturn(otherOrgMinyan);
 
+        when(userService.canAccessOrganization("org-a")).thenReturn(true);
+        ReflectionTestUtils.setField(controller, "minyanAdminService", new com.tbdev.teaneckminyanim.service.MinyanAdminService(
+                minyanService, mock(LocationService.class), userService,
+                mock(CalendarMaterializationService.class), organizationService));
+
         assertThrows(AccessDeniedException.class,
                 () -> controller.deleteMinyan("org-a", "minyan-b"));
 

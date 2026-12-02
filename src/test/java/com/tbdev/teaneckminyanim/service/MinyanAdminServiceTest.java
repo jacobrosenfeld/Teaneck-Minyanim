@@ -32,6 +32,7 @@ class MinyanAdminServiceTest {
     private LocationService locationService;
     private TNMUserService userService;
     private CalendarMaterializationService materialization;
+    private OrganizationService organizationService;
     private MinyanAdminService service;
     private Minyan minyan;
 
@@ -41,7 +42,8 @@ class MinyanAdminServiceTest {
         locationService = mock(LocationService.class);
         userService = mock(TNMUserService.class);
         materialization = mock(CalendarMaterializationService.class);
-        service = new MinyanAdminService(minyanService, locationService, userService, materialization);
+        organizationService = mock(OrganizationService.class);
+        service = new MinyanAdminService(minyanService, locationService, userService, materialization, organizationService);
 
         minyan = new Minyan("M1", MinyanType.SHACHARIS, "LOC-A", "ORG-A", true,
                 "T7:0:0:0", "T7:0:0:0", "T7:0:0:0", "T7:0:0:0", "T7:0:0:0", "T7:0:0:0", "T8:30:0:0",

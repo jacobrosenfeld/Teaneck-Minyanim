@@ -91,6 +91,9 @@ public class AdminController {
     private MinyanAdminService minyanAdminService;
 
     @Autowired
+    private LocationAdminService locationAdminService;
+
+    @Autowired
     private ShulProfileService shulProfileService;
 
     @ModelAttribute("siteName")
@@ -1596,14 +1599,13 @@ public class AdminController {
             throw new AccessDeniedException("Shul not found.");
         }
 
-        if (name.isEmpty()) {
-            return locations(organization.getId(), null, "Sorry, an error occurred. The location could not be created.");
-        }
-
-        Location location = new Location(name, organization.getId());
-        if (locationDAO.save(location)) {
+        try {
+            // LocationAdminService checks shul access, validates the name and saves.
+            Location location = locationAdminService.create(organization.getId(), name);
             return locations(organization.getId(),"Successfully created location '" + location.getName() + ".'", null);
-        } else {
+        } catch (IllegalArgumentException e) {
+            return locations(organization.getId(), null, e.getMessage());
+        } catch (IllegalStateException e) {
             return locations(organization.getId(),null, "Sorry, an error occurred. The location could not be created.");
         }
     }
@@ -1623,14 +1625,13 @@ public class AdminController {
 
         String organizationId = locationToUpdate.getOrganizationId();
 
-        if (newName.isEmpty()) {
-            return locations(organizationId, null, "Sorry, an error occurred. The location could not be updated.");
-        }
-
-        Location location = new Location(id, newName, locationToUpdate.getOrganizationId());
-        if (locationDAO.update(location)) {
+        try {
+            // LocationAdminService checks shul access, validates the name, saves and syncs the calendar.
+            Location location = locationAdminService.update(organizationId, id, newName);
             return locations(organizationId, "Successfully updated location '" + location.getName() + ".'", null);
-        } else {
+        } catch (IllegalArgumentException e) {
+            return locations(organizationId, null, e.getMessage());
+        } catch (IllegalStateException e) {
             return locations(organizationId, null, "Sorry, an error occurred. The location could not be updated.");
         }
     }
@@ -1973,35 +1974,34 @@ public class AdminController {
             return mv;
         }
 
-//        get and verify location
-        Location location = getLocation(locationId);
-        if (location == null || !organization.getId().equals(location.getOrganizationId())) {
-            throw new AccessDeniedException("You do not have permission to create a minyan using this location.");
-        }
-
         //        create minyan times
-        MinyanTime sundayTime = MinyanTime.fromFormData(sundayTimeType, sundayTimeString, sundayZman, sundayZmanOffset);
-        MinyanTime mondayTime = MinyanTime.fromFormData(mondayTimeType, mondayTimeString, mondayZman, mondayZmanOffset);
-        MinyanTime tuesdayTime = MinyanTime.fromFormData(tuesdayTimeType, tuesdayTimeString, tuesdayZman, tuesdayZmanOffset);
-        MinyanTime wednesdayTime = MinyanTime.fromFormData(wednesdayTimeType, wednesdayTimeString, wednesdayZman, wednesdayZmanOffset);
-        MinyanTime thursdayTime = MinyanTime.fromFormData(thursdayTimeType, thursdayTimeString, thursdayZman, thursdayZmanOffset);
-        MinyanTime fridayTime = MinyanTime.fromFormData(fridayTimeType, fridayTimeString, fridayZman, fridayZmanOffset);
-        MinyanTime shabbosTime = MinyanTime.fromFormData(shabbosTimeType, shabbosTimeString, shabbosZman, shabbosZmanOffset);
-        MinyanTime rcTime = MinyanTime.fromFormData(rcTimeType, rcTimeString, rcZman, rcZmanOffset);
-        MinyanTime ytTime = MinyanTime.fromFormData(ytTimeType, ytTimeString, ytZman, ytZmanOffset);
-        MinyanTime chanukaTime = MinyanTime.fromFormData(chanukaTimeType, chanukaTimeString, chanukaZman, chanukaZmanOffset);
-        MinyanTime rccTime = MinyanTime.fromFormData(rccTimeType, rccTimeString, rccZman, rccZmanOffset);
-
-        Schedule schedule = new Schedule(sundayTime, mondayTime, tuesdayTime, wednesdayTime, thursdayTime, fridayTime, shabbosTime, rcTime, ytTime, chanukaTime, rccTime);
-
-//        validate nusach
-        Nusach nusach = Nusach.fromString(nusachString.toUpperCase());
-        if (nusach == null) {
-            mv.addObject("errormessage", "Invalid or missing Nusach value. Please provide a valid Nusach. (M02)");
+        Map<MinyanDay, MinyanTime> slots = new EnumMap<>(MinyanDay.class);
+        try {
+            slots.put(MinyanDay.SUNDAY, MinyanTime.fromFormData(sundayTimeType, sundayTimeString, sundayZman, sundayZmanOffset));
+            slots.put(MinyanDay.MONDAY, MinyanTime.fromFormData(mondayTimeType, mondayTimeString, mondayZman, mondayZmanOffset));
+            slots.put(MinyanDay.TUESDAY, MinyanTime.fromFormData(tuesdayTimeType, tuesdayTimeString, tuesdayZman, tuesdayZmanOffset));
+            slots.put(MinyanDay.WEDNESDAY, MinyanTime.fromFormData(wednesdayTimeType, wednesdayTimeString, wednesdayZman, wednesdayZmanOffset));
+            slots.put(MinyanDay.THURSDAY, MinyanTime.fromFormData(thursdayTimeType, thursdayTimeString, thursdayZman, thursdayZmanOffset));
+            slots.put(MinyanDay.FRIDAY, MinyanTime.fromFormData(fridayTimeType, fridayTimeString, fridayZman, fridayZmanOffset));
+            slots.put(MinyanDay.SHABBOS, MinyanTime.fromFormData(shabbosTimeType, shabbosTimeString, shabbosZman, shabbosZmanOffset));
+            slots.put(MinyanDay.ROSH_CHODESH, MinyanTime.fromFormData(rcTimeType, rcTimeString, rcZman, rcZmanOffset));
+            slots.put(MinyanDay.YOM_TOV, MinyanTime.fromFormData(ytTimeType, ytTimeString, ytZman, ytZmanOffset));
+            slots.put(MinyanDay.CHANUKA, MinyanTime.fromFormData(chanukaTimeType, chanukaTimeString, chanukaZman, chanukaZmanOffset));
+            slots.put(MinyanDay.ROSH_CHODESH_CHANUKA, MinyanTime.fromFormData(rccTimeType, rccTimeString, rccZman, rccZmanOffset));
+        } catch (IllegalArgumentException | NullPointerException e) {
+            mv.addObject("errormessage", "Sorry, one of the times could not be read. Please check the times and try again. (M04)");
             return mv;
         }
 
-        String orgnazationColor = organization.getOrgColor();
+//        nusach is optional: a missing value uses the shul's nusach (MinyanAdminService)
+        Nusach nusach = null;
+        if (nusachString != null && !nusachString.isBlank()) {
+            nusach = Nusach.fromString(nusachString.trim());
+            if (nusach == null) {
+                mv.addObject("errormessage", "Invalid or missing Nusach value. Please provide a valid Nusach. (M02)");
+                return mv;
+            }
+        }
 
         boolean enabled;
         if (enabledString != null && !enabledString.isEmpty()) {
@@ -2014,19 +2014,24 @@ public class AdminController {
             enabled = false;
         }
 
-        Minyan minyan = new Minyan(organization, minyanType, location, schedule, notes, nusach, enabled, orgnazationColor, whatsapp);
+        MinyanCreateCommand command = new MinyanCreateCommand(minyanType, locationId, nusach, notes, whatsapp, enabled, slots);
 
         try {
-            minyanService.save(minyan);
-            calendarMaterializationService.syncRulesForOrganizationLive(organization.getId());
+            // MinyanAdminService checks shul access, validates, saves and syncs the calendar in one transaction.
+            Minyan minyan = minyanAdminService.create(organization.getId(), command);
 
             mv.addObject("successmessage", "You successfully created a minyan. Click <a href='/admin/" + organization.getId() + "/minyanim/'>here</a> to return to the minyan schedule. Click <a href=\"#\" onclick='branch()'>here</a> to fill in the fields like the last minyan.");
 
             mv.addObject("branchMinyan", minyan);
 
             return mv;
+        } catch (IllegalArgumentException e) {
+            mv.addObject("errormessage", e.getMessage());
+            return mv;
+        } catch (AccessDeniedException e) {
+            throw e;
         } catch (Exception e) {
-            e.printStackTrace();
+            log.error("Failed to create minyan for shul {}", orgId, e);
 
             mv.addObject("errormessage", "Sorry, there was an error saving the minyan. (M03)");
             return mv;
@@ -2188,22 +2193,17 @@ public class AdminController {
             throw new Exception("Shul not found.");
         }
 
-        Minyan minyan = minyanService.findById(minyanId);
-        if (minyan == null) {
-            throw new Exception("Minyan not found.");
-        } else {
-            if (!organization.getId().equals(minyan.getOrganizationId())) {
-                throw new AccessDeniedException("You do not have permission to delete this minyan.");
-            }
-
-            try {
-                minyanService.delete(minyan);
-                calendarMaterializationService.syncRulesForOrganizationLive(organization.getId());
-                return minyanim(organization.getId(), "The minyan was successfully deleted.", null);
-            } catch (Exception e) {
-                e.printStackTrace();
-                throw new Exception("Sorry, there was an error deleting the minyan.");
-            }
+        try {
+            // MinyanAdminService checks shul access, deletes and syncs the calendar in one transaction.
+            minyanAdminService.delete(organization.getId(), minyanId);
+            return minyanim(organization.getId(), "The minyan was successfully deleted.", null);
+        } catch (MinyanAdminService.MinyanNotFoundException e) {
+            throw new AccessDeniedException("You do not have permission to delete this minyan.");
+        } catch (AccessDeniedException e) {
+            throw e;
+        } catch (Exception e) {
+            log.error("Failed to delete minyan {}", minyanId, e);
+            throw new Exception("Sorry, there was an error deleting the minyan.");
         }
     }
 
