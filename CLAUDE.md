@@ -47,7 +47,7 @@ Versioned JSON API at `/api/v1/` powering the mobile app and third-party consume
 | GET | `/api/v1/zmanim` | 14 halachic times for a date |
 | GET | `/api/v1/notifications` | Active announcements/banners (`?includeInactive=true` is the admin list: super admin + `notifications:write`) |
 
-**Admin API (v1.22.0; Bearer token required unless marked public):**
+**Admin API (v1.22.0 + Phase 2 in v1.23.0; Bearer token required unless marked public):**
 
 | Method | Path | Scope | Description |
 |---|---|---|---|
@@ -66,6 +66,14 @@ Versioned JSON API at `/api/v1/` powering the mobile app and third-party consume
 | PATCH | `/api/v1/organizations/{id}/minyanim/{minyanId}` | `minyanim:write` | Enable or disable, partial schedule, notes, location, nusach |
 | PATCH | `/api/v1/organizations/{id}` | `shul:write` | Edit the shul profile |
 | POST / PATCH / DELETE | `/api/v1/notifications[/{id}]` | `notifications:write` + super admin | Manage site-wide notifications |
+| GET | `/api/v1/organizations/{id}/locations` | `schedule:read` | The shul's locations with minyan counts |
+| POST / PATCH / DELETE | `/api/v1/organizations/{id}/locations[/{locationId}]` | `shul:write` | Create, rename (resyncs location names) or delete a location. Delete returns 409 `LOCATION_IN_USE` with `meta.minyanim` while minyanim use it |
+| POST / DELETE | `/api/v1/organizations/{id}/minyanim[/{minyanId}]` | `minyanim:write` | Create (type, locationId, 11-slot schedule) or delete a minyan |
+| GET | `/api/v1/organizations/{id}/calendar-entries?start&end` | `schedule:read` | Imported calendar entries, including disabled ones (max 62 days) |
+| PATCH | `/api/v1/organizations/{id}/calendar-entries/{entryId}` | `calendar:write` | Enable or disable an imported entry, or set or clear its location |
+| POST | `/api/v1/organizations/{id}/calendar/import` and `…/calendar/reimport-all` | `calendar:write` + Manager or super admin | Import the shul's calendar now (synchronous; 502 `IMPORT_FAILED` on a fetch failure). Reimport-all deletes the imported entries first |
+| POST | `/api/v1/organizations/{id}/calendar/rematerialize` | `calendar:write` | Rebuild the shul's materialized calendar |
+| POST | `/api/v1/calendar/rematerialize-all` | `calendar:write` + super admin | Rebuild every shul's calendar (slow) |
 
 The universal-link association files, `/.well-known/apple-app-site-association` and `/.well-known/assetlinks.json`, are served by `WellKnownController` outside `/api`. They return 404 until `APP_APPLE_TEAM_ID`, `APP_IOS_BUNDLE_ID`, `APP_ANDROID_PACKAGE` and `APP_ANDROID_SHA256` are set.
 
@@ -77,7 +85,7 @@ The universal-link association files, `/.well-known/apple-app-site-association` 
   - All of them are stored only as SHA-256 hashes. Raw values are never logged or audited.
 - **Principal.** Both kinds of token become an `ApiAuthentication` named by the username, so `TNMUserService.getCurrentUser()`, `isSuperAdmin()` and `canAccessOrganization()` work unchanged. `canAccessOrganization` is also narrowed by a key's shul restriction.
 - **Authorizing in API controllers.** Call `ApiAuthorizationService.require(ApiScope, orgId)`, `requireSuperAdmin(scope)` or `requireAuthenticated()`. Effective permission = the key's scopes ∩ what the owner can do right now. App tokens and "same as owner" keys hold every scope.
-- **Scopes (`ApiScope`):** `schedule:read`, `overrides:write`, `minyanim:write`, `notifications:write`, `shul:write`.
+- **Scopes (`ApiScope`):** `schedule:read`, `overrides:write`, `minyanim:write`, `notifications:write`, `shul:write`, `calendar:write`.
 - **Errors.** Throw `ApiException`; `ApiExceptionHandler` renders the envelope.
   - Codes: `VALIDATION_ERROR`, `UNAUTHENTICATED`, `INVALID_TOKEN`, `FORBIDDEN`, `INSUFFICIENT_SCOPE`, `NOT_FOUND`, `NOT_MANUAL_OVERRIDE`, `RATE_LIMITED`, `INTERNAL_ERROR`.
   - The handler does not map `IllegalArgumentException`. Catch it and rethrow `ApiException.validation(...)`.
@@ -91,7 +99,8 @@ The universal-link association files, `/.well-known/apple-app-site-association` 
 ### MANDATORY: Admin panel ↔ API parity
 Every admin action must be reachable from both the admin panel and the Admin API through the same code:
 1. **One service method per action.** It validates, authorizes (`canAccessOrganization` / `isSuperAdmin`), writes and syncs. The MVC controller and the API controller are thin wrappers that only parse input and map errors.
-   - Examples: `ManualOverrideService`, `MinyanAdminService`, `ShulProfileService`, the admin methods of `NotificationService`.
+   - Examples: `ManualOverrideService`, `MinyanAdminService`, `ShulProfileService`, `LocationAdminService`, `CalendarAdminService`, the admin methods of `NotificationService`.
+   - Known temporary exception: the panel's `location.delete` handler still deletes directly, without the in-use check (#331).
 2. **The same `@AdminAction("area.verb")` tag** (`security/AdminAction`) goes on the admin handler and on its `/api/v1` endpoint. Every `/admin/**` POST/PUT/PATCH/DELETE handler must carry one.
 3. **The API endpoint** gets full Swagger docs, `@SecurityRequirement(name = OpenApiConfig.BEARER_AUTH)` and a section in `docs/api/README.md`.
 4. **`AdminApiParityTest` fails CI** if an admin write handler has no tag, or a tag has no API endpoint and isn't in `src/test/resources/admin-api-parity-allowlist.txt`. Allowlist entries are `pending` (not in the API yet), `by-design` (e.g. API-key management is browser-only) or `api-ahead` (the API has it but the panel doesn't yet, e.g. single-row override editing, #322), each with a reason.
