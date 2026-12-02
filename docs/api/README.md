@@ -40,7 +40,13 @@
 | DELETE | `/api/v1/organizations/{id}/overrides/{eventId}` | bearer | `overrides:write` | Delete an override |
 | GET | `/api/v1/organizations/{id}/minyanim` | bearer | `schedule:read` | List minyanim (incl. disabled) |
 | GET | `/api/v1/organizations/{id}/minyanim/{minyanId}` | bearer | `schedule:read` | One minyan |
+| POST | `/api/v1/organizations/{id}/minyanim` | bearer | `minyanim:write` | Create a minyan |
 | PATCH | `/api/v1/organizations/{id}/minyanim/{minyanId}` | bearer | `minyanim:write` | Edit, enable or disable a minyan |
+| DELETE | `/api/v1/organizations/{id}/minyanim/{minyanId}` | bearer | `minyanim:write` | Delete a minyan |
+| GET | `/api/v1/organizations/{id}/locations` | bearer | `schedule:read` | List locations with minyan counts |
+| POST | `/api/v1/organizations/{id}/locations` | bearer | `shul:write` | Create a location |
+| PATCH | `/api/v1/organizations/{id}/locations/{locationId}` | bearer | `shul:write` | Rename a location |
+| DELETE | `/api/v1/organizations/{id}/locations/{locationId}` | bearer | `shul:write` | Delete an unused location (`409 LOCATION_IN_USE` otherwise) |
 | PATCH | `/api/v1/organizations/{id}` | bearer | `shul:write` | Edit shul details |
 | GET | `/api/v1/notifications?includeInactive=true` | bearer (super admin) | `notifications:write` | All announcements |
 | POST | `/api/v1/notifications` | bearer (super admin) | `notifications:write` | Create an announcement |
@@ -578,6 +584,38 @@ Slot types: `FIXED` (`time`), `DYNAMIC` (`zman`, `offsetMinutes`), `ROUNDED` (li
   "notes": "Winter schedule", "locationId": "L1", "nusach": "ASHKENAZ", "whatsapp": "https://chat.whatsapp.com/..." }
 ```
 Every field is optional, and `schedule` may hold any subset of slots. The change is atomic and the public schedule updates immediately. Unknown fields and wrongly typed values return `400 VALIDATION_ERROR`; a minyan in another shul returns `404`. Returns `200` with the MinyanAdminDto.
+
+**`POST /api/v1/organizations/{id}/minyanim`** (scope `minyanim:write`)
+```json
+{ "type": "MAARIV", "locationId": "L1",
+  "schedule": { "sunday": { "type": "FIXED", "time": "20:00" }, "monday": { "type": "DYNAMIC", "zman": "SHEKIYA", "offsetMinutes": 30 } },
+  "nusach": "ASHKENAZ", "notes": "Winter", "whatsapp": "https://chat.whatsapp.com/...", "enabled": true }
+```
+`type` (`SHACHARIS`, `MINCHA`, `MAARIV`, `MINCHA_MAARIV`, `SELICHOS`, `SELICHOS_SHACHARIS` or `MEGILA_READING`) and `locationId` (a location of this shul) are required. A slot you leave out of `schedule` means no minyan that day (`NONE`). `nusach` defaults to the shul's nusach, and `enabled` to `true`. Unknown fields, a bad type, nusach or slot, or a location from another shul return `400 VALIDATION_ERROR`. Returns `201` with the MinyanAdminDto, and the public schedule updates immediately.
+
+**`DELETE /api/v1/organizations/{id}/minyanim/{minyanId}`** (scope `minyanim:write`). Returns `200`:
+```json
+{ "data": { "deleted": true, "id": "M1" } }
+```
+A minyan that does not exist, or belongs to another shul, returns `404`.
+
+### Locations
+**`GET /api/v1/organizations/{id}/locations`** (scope `schedule:read`)
+```json
+{ "data": [ { "id": "L1", "name": "Main Sanctuary", "minyanCount": 3 }, { "id": "L2", "name": "Beis Medrash", "minyanCount": 0 } ],
+  "meta": { "count": 2 } }
+```
+`minyanCount` counts the shul's minyanim at the location, enabled or not.
+
+**`POST /api/v1/organizations/{id}/locations`** (scope `shul:write`): `{ "name": "Social Hall" }`. Returns `201` with `{ "data": { "id": "L9", "name": "Social Hall", "minyanCount": 0 } }`. The name is required, trimmed, at most 255 characters, and must not match another location of the shul (case-insensitive); otherwise `400 VALIDATION_ERROR`.
+
+**`PATCH /api/v1/organizations/{id}/locations/{locationId}`** (scope `shul:write`): `{ "name": "Lobby" }`. Same name rules. Returns `200` with the LocationDto, and the new name shows in the public schedule immediately. A location in another shul returns `404`.
+
+**`DELETE /api/v1/organizations/{id}/locations/{locationId}`** (scope `shul:write`). Returns `200`: `{ "data": { "deleted": true, "id": "L9" } }`. While any minyan of the shul is held at the location it returns `409 LOCATION_IN_USE` and deletes nothing; `meta.minyanim` lists the minyanim so a client can move or delete them first:
+```json
+{ "error": { "code": "LOCATION_IN_USE", "message": "This location is used by 2 minyanim. Move or delete them first." },
+  "meta": { "minyanim": [ { "id": "M1", "type": "SHACHARIS", "display": "Shacharis" }, { "id": "M7", "type": "MINCHA", "display": "Mincha (Winter)" } ] } }
+```
 
 ### Shul
 **`PATCH /api/v1/organizations/{id}`** (scope `shul:write`)
