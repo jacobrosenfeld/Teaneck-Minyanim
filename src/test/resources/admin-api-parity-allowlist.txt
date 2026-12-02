@@ -34,14 +34,9 @@ calendar.import | pending | Phase 2: not yet in the Admin API
 calendar.reimport-all | pending | Phase 2: not yet in the Admin API
 email-setting.update | by-design | Email provider settings hold secrets (SMTP/SES credentials), so they are browser-only.
 email.test | by-design | Sends a real email; browser-only.
-location.create | pending | Phase 2: not yet in the Admin API
-location.delete | pending | Phase 2: not yet in the Admin API
-location.update | pending | Phase 2: not yet in the Admin API
 maintenance.geocode-all | pending | Phase 2: not yet in the Admin API
 maintenance.reimport-all | pending | Phase 2: not yet in the Admin API
 maintenance.rematerialize-all | pending | Phase 2: not yet in the Admin API
-minyan.create | pending | Phase 2: not yet in the Admin API
-minyan.delete | pending | Phase 2: not yet in the Admin API
 settings.update | pending | Phase 2: not yet in the Admin API
 shul.create | pending | Phase 2: not yet in the Admin API
 shul.delete | pending | Phase 2: not yet in the Admin API

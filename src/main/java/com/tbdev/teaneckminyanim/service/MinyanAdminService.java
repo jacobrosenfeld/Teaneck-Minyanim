@@ -1,9 +1,12 @@
 package com.tbdev.teaneckminyanim.service;
 
+import com.tbdev.teaneckminyanim.enums.Nusach;
 import com.tbdev.teaneckminyanim.minyan.MinyanDay;
 import com.tbdev.teaneckminyanim.minyan.MinyanTime;
+import com.tbdev.teaneckminyanim.minyan.Schedule;
 import com.tbdev.teaneckminyanim.model.Location;
 import com.tbdev.teaneckminyanim.model.Minyan;
+import com.tbdev.teaneckminyanim.model.Organization;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.access.AccessDeniedException;
@@ -32,6 +35,7 @@ public class MinyanAdminService {
     private final LocationService locationService;
     private final TNMUserService userService;
     private final CalendarMaterializationService calendarMaterializationService;
+    private final OrganizationService organizationService;
 
     /** The minyan does not exist, or it belongs to a different shul. */
     public static class MinyanNotFoundException extends RuntimeException {
@@ -74,6 +78,87 @@ public class MinyanAdminService {
     @Transactional
     public Minyan update(String orgId, String minyanId, MinyanUpdateCommand command) {
         return apply(orgId, minyanId, null, command);
+    }
+
+    /**
+     * Creates a minyan rule and syncs the calendar. Everything is validated before anything is saved.
+     * The command must carry all 11 slots; a missing nusach defaults to the shul's nusach (or UNSPECIFIED)
+     * and a missing {@code enabled} means enabled.
+     */
+    @Transactional
+    public Minyan create(String orgId, MinyanCreateCommand command) {
+        requireAccess(orgId);
+        if (command == null) {
+            throw new IllegalArgumentException("A minyan is required.");
+        }
+        if (command.type() == null) {
+            throw new IllegalArgumentException("A minyan type is required.");
+        }
+        validateText(command.notes(), command.whatsapp());
+        if (command.locationId() == null || command.locationId().isBlank()) {
+            throw new IllegalArgumentException("A location is required.");
+        }
+        Location location = locationService.findById(command.locationId());
+        if (location == null || !orgId.equals(location.getOrganizationId())) {
+            throw new IllegalArgumentException("Location not found for this shul.");
+        }
+        Map<MinyanDay, MinyanTime> slots = command.slots();
+        for (MinyanDay day : MinyanDay.values()) {
+            MinyanTime time = slots == null ? null : slots.get(day);
+            if (time == null) {
+                throw new IllegalArgumentException("A time is required for " + dayLabel(day) + ".");
+            }
+            if ("INVALID".equals(time.toString())) {
+                throw new IllegalArgumentException("Invalid time for " + dayLabel(day) + ".");
+            }
+        }
+        Organization organization = organizationService.findById(orgId).orElse(null);
+        if (organization == null) {
+            throw new IllegalArgumentException("Shul not found.");
+        }
+        Nusach nusach = command.nusach() != null ? command.nusach() : organization.getNusach();
+        if (nusach == null) {
+            nusach = Nusach.UNSPECIFIED;
+        }
+
+        Schedule schedule = new Schedule(slots.get(MinyanDay.SUNDAY), slots.get(MinyanDay.MONDAY),
+                slots.get(MinyanDay.TUESDAY), slots.get(MinyanDay.WEDNESDAY), slots.get(MinyanDay.THURSDAY),
+                slots.get(MinyanDay.FRIDAY), slots.get(MinyanDay.SHABBOS), slots.get(MinyanDay.ROSH_CHODESH),
+                slots.get(MinyanDay.YOM_TOV), slots.get(MinyanDay.CHANUKA), slots.get(MinyanDay.ROSH_CHODESH_CHANUKA));
+        Minyan minyan = new Minyan(organization, command.type(), location, schedule,
+                blankToNull(command.notes()), nusach, command.enabled() == null || command.enabled(),
+                organization.getOrgColor(), blankToNull(command.whatsapp()));
+
+        Minyan saved = minyanService.save(minyan);
+        calendarMaterializationService.syncRulesForOrganizationLive(orgId);
+        return saved != null ? saved : minyan;
+    }
+
+    /** Deletes a minyan rule and syncs the calendar. */
+    @Transactional
+    public Minyan delete(String orgId, String minyanId) {
+        requireAccess(orgId);
+        Minyan minyan = requireMinyan(orgId, minyanId);
+        minyanService.delete(minyan);
+        calendarMaterializationService.syncRulesForOrganizationLive(orgId);
+        return minyan;
+    }
+
+    private static void validateText(String notes, String whatsapp) {
+        if (notes != null && notes.length() > MAX_TEXT_LENGTH) {
+            throw new IllegalArgumentException("Notes can be at most " + MAX_TEXT_LENGTH + " characters.");
+        }
+        if (whatsapp != null && whatsapp.length() > MAX_TEXT_LENGTH) {
+            throw new IllegalArgumentException("WhatsApp can be at most " + MAX_TEXT_LENGTH + " characters.");
+        }
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
+    }
+
+    private static String dayLabel(MinyanDay day) {
+        return day.name().toLowerCase().replace('_', ' ');
     }
 
     /**

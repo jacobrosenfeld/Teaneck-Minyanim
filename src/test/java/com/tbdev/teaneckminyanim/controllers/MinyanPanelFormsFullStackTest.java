@@ -28,6 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.model;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -159,5 +160,95 @@ class MinyanPanelFormsFullStackTest {
         o.setOrgColor("#275ed8");
         o.setNusach(Nusach.ASHKENAZ);
         return o;
+    }
+
+    // --- locations and minyan create/delete, through MinyanAdminService / LocationAdminService ---------------
+
+    @Test
+    void locationFormsCreateAndRenameThroughTheService() throws Exception {
+        mvc.perform(post("/admin/create-location").with(mgr()).with(csrf()).param("oid", "PA").param("name", " Social Hall "))
+                .andExpect(status().isOk())
+                .andExpect(model().attribute("successmessage", "Successfully created location 'Social Hall.'"));
+        String id = locations.findByOrganizationId("PA").stream()
+                .filter(l -> "Social Hall".equals(l.getName())).findFirst().orElseThrow().getId();
+
+        mvc.perform(post("/admin/update-location").with(mgr()).with(csrf()).param("id", id).param("name", "Lobby"))
+                .andExpect(status().isOk())
+                .andExpect(model().attribute("successmessage", "Successfully updated location 'Lobby.'"));
+        assertThat(locations.findById(id).orElseThrow().getName()).isEqualTo("Lobby");
+
+        // a duplicate name and a blank name are now rejected with a message
+        mvc.perform(post("/admin/create-location").with(mgr()).with(csrf()).param("oid", "PA").param("name", "main"))
+                .andExpect(status().isOk())
+                .andExpect(model().attributeExists("errormessage"));
+        mvc.perform(post("/admin/create-location").with(mgr()).with(csrf()).param("oid", "PA").param("name", ""))
+                .andExpect(status().isOk())
+                .andExpect(model().attributeExists("errormessage"));
+        assertThat(locations.findByOrganizationId("PA")).hasSize(2);
+
+        mvc.perform(post("/admin/create-location").with(mgr()).param("oid", "PA").param("name", "NoCsrf"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void locationFormsRejectAnotherShul() throws Exception {
+        mvc.perform(post("/admin/create-location").with(mgr()).with(csrf()).param("oid", "PB").param("name", "Sneaky"))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/admin/update-location").with(mgr()).with(csrf()).param("id", "PLB").param("name", "Sneaky"))
+                .andExpect(status().isForbidden());
+        assertThat(locations.findById("PLB").orElseThrow().getName()).isEqualTo("Other");
+    }
+
+    @Test
+    void createFormSavesMinyanAndDefaultsAMissingNusach() throws Exception {
+        MockHttpServletRequestBuilder form = post("/admin/PA/minyanim/create").with(mgr()).with(csrf())
+                .param("type", "MINCHA").param("location", "PLA").param("notes", "New").param("enabled", "on");
+        for (String day : new String[]{"sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "shabbos",
+                "rc", "yt", "chanuka", "rcc"}) {
+            if (!day.equals("friday")) {
+                form.param(day + "-time-type", "nm");
+            }
+        }
+        form.param("friday-time-type", "fixed").param("friday-fixed-time", "17:30");
+
+        var result = mvc.perform(form).andExpect(status().isOk())
+                .andExpect(model().attributeExists("successmessage"))
+                .andExpect(model().attributeDoesNotExist("errormessage"))
+                .andReturn();
+        assertThat(result.getResponse().getStatus()).isEqualTo(200);
+
+        Minyan created = minyanim.findAll().stream().filter(m -> !"PM1".equals(m.getId())).findFirst().orElseThrow();
+        assertThat(created.getOrganizationId()).isEqualTo("PA");
+        assertThat(created.getType()).isEqualTo(MinyanType.MINCHA);
+        assertThat(created.getNusach()).isEqualTo(Nusach.ASHKENAZ);
+        assertThat(created.getStartTime6()).isEqualTo("T17:30:0:0");
+        assertThat(created.isEnabled()).isTrue();
+    }
+
+    @Test
+    void createFormWithAnotherShulsLocationShowsAnErrorAndSavesNothing() throws Exception {
+        MockHttpServletRequestBuilder form = post("/admin/PA/minyanim/create").with(mgr()).with(csrf())
+                .param("type", "MINCHA").param("location", "PLB").param("nusach", "ASHKENAZ");
+        for (String day : new String[]{"sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "shabbos",
+                "rc", "yt", "chanuka", "rcc"}) {
+            form.param(day + "-time-type", "nm");
+        }
+        mvc.perform(form).andExpect(status().isOk()).andExpect(model().attributeExists("errormessage"));
+        assertThat(minyanim.count()).isEqualTo(1);
+    }
+
+    @Test
+    void deleteFormRemovesTheMinyan() throws Exception {
+        mvc.perform(post("/admin/PA/minyanim/PM1/delete").with(mgr()).with(csrf()))
+                .andExpect(status().isOk())
+                .andExpect(model().attribute("successmessage", "The minyan was successfully deleted."));
+        assertThat(minyanim.findById("PM1")).isEmpty();
+    }
+
+    @Test
+    void deleteFormForAnotherShulIsForbidden() throws Exception {
+        mvc.perform(post("/admin/PB/minyanim/PM1/delete").with(mgr()).with(csrf())).andExpect(status().isForbidden());
+        mvc.perform(post("/admin/PA/minyanim/NOPE/delete").with(mgr()).with(csrf())).andExpect(status().isForbidden());
+        assertThat(minyanim.findById("PM1")).isPresent();
     }
 }
