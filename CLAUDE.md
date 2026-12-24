@@ -47,7 +47,7 @@ Versioned JSON API at `/api/v1/` powering the mobile app and third-party consume
 | GET | `/api/v1/zmanim` | 14 halachic times for a date |
 | GET | `/api/v1/notifications` | Active announcements/banners (`?includeInactive=true` is the admin list: super admin + `notifications:write`) |
 
-**Admin API (v1.22.0 + Phase 2 in v1.23.0; Bearer token required unless marked public):**
+**Admin API (v1.22.0 + Phase 2 in v1.24.0; Bearer token required unless marked public):**
 
 | Method | Path | Scope | Description |
 |---|---|---|---|
