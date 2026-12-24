@@ -17,7 +17,8 @@ public enum ApiScope {
     OVERRIDES_WRITE("overrides:write", "Create, change and delete manual overrides"),
     MINYANIM_WRITE("minyanim:write", "Enable, disable and edit minyanim"),
     NOTIFICATIONS_WRITE("notifications:write", "Create, change and delete announcements"),
-    SHUL_WRITE("shul:write", "Edit shul profile details");
+    SHUL_WRITE("shul:write", "Edit shul profile details"),
+    CALENDAR_WRITE("calendar:write", "Import the shul calendar, enable or disable imported entries, and rebuild the calendar");
 
     private final String value;
     private final String description;
