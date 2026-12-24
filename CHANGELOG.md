@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.23.0] - 2026-12-24
+
+### Added
+- **Destructive button style (#337)**: The admin design system now defines its own delete/disable button, using the same red as the confirmation dialogs (`--color-destructive`, `--color-destructive-dark`).
+- `AdminDesignSystemCascadeTest` fails the build if a design system style would be overridden by Bootstrap again.
+
+### Changed
+- **Small and large admin buttons (#337)** use the design system's sizes: small buttons have 12px text and the same corners as other buttons.
+
+### Fixed
+- **Admin buttons and badges (#337)** show the design system's colors. Bootstrap loads later and was overriding them, so secondary buttons were grey instead of teal, status badges used Bootstrap's solid colors, and disabled primary buttons turned a different blue.
+
+### Removed
+- **Google AdSense (#333)**: Ads are turned off on the homepage and shul pages.
+
 ## [1.22.0] - 2026-12-01
 
 ### Added
