@@ -2222,13 +2222,16 @@ public class AdminController {
             throw new AccessDeniedException("You do not have permission to access this page.");
         }
 
-        ModelAndView mv = new ModelAndView("redirect:/admin/" + orgId + "/calendar-entries");
+        // Redirect target is built from the stored shul id, never from the raw path value.
+        ModelAndView mv = new ModelAndView("redirect:/admin");
         try {
-            if (getOrganization(orgId) == null) {
+            Organization organization = getOrganization(orgId);
+            if (organization == null) {
                 mv.addObject("errorMessage", "Shul not found");
                 return mv;
             }
-            CalendarAdminService.ImportOutcome result = calendarAdminService.importNow(orgId);
+            mv.setViewName("redirect:/admin/" + organization.getId() + "/calendar-entries");
+            CalendarAdminService.ImportOutcome result = calendarAdminService.importNow(organization.getId());
             if (result.success()) {
                 mv.addObject("successMessage",
                         "Import successful: %d new, %d updated, %d duplicates skipped".formatted(
