@@ -26,6 +26,8 @@
     --color-warning: #ff9800;
     --color-danger: #f44336;
     --color-info: #2196f3;
+    --color-destructive: #d92d20;      /* Destructive buttons, with white text */
+    --color-destructive-dark: #b42318;
     
     /* Neutral Colors */
     --color-white: #ffffff;
@@ -240,27 +242,49 @@ small, .text-sm {
     cursor: not-allowed;
 }
 
-.btn-primary {
+/* Bootstrap loads after this file (see admin/layout.html) and reuses these variant and size
+   names. The doubled .btn-modern / .badge-modern / .alert-modern selectors keep its rules from
+   overriding ours, and leave plain Bootstrap .btn / .badge / .alert elements alone. */
+.btn-modern.btn-primary,
+.btn-modern.btn-primary:disabled {
     background-color: var(--color-primary);
     color: var(--text-inverse);
     border-color: var(--color-primary);
 }
 
-.btn-primary:hover:not(:disabled) {
+.btn-modern.btn-primary:hover:not(:disabled) {
     background-color: var(--color-primary-dark);
     border-color: var(--color-primary-dark);
     text-decoration: none;
 }
 
-.btn-secondary {
+.btn-modern.btn-secondary,
+.btn-modern.btn-secondary:focus,
+.btn-modern.btn-secondary:disabled {
     background-color: var(--color-secondary);
     color: var(--text-inverse);
     border-color: var(--color-secondary);
 }
 
-.btn-secondary:hover:not(:disabled) {
+.btn-modern.btn-secondary:hover:not(:disabled),
+.btn-modern.btn-secondary:not(:disabled):not(.disabled):active {
     background-color: var(--color-secondary-dark);
     border-color: var(--color-secondary-dark);
+    text-decoration: none;
+}
+
+.btn-modern.btn-danger,
+.btn-modern.btn-danger:focus,
+.btn-modern.btn-danger:disabled {
+    background-color: var(--color-destructive);
+    color: var(--text-inverse);
+    border-color: var(--color-destructive);
+}
+
+.btn-modern.btn-danger:hover:not(:disabled),
+.btn-modern.btn-danger:not(:disabled):not(.disabled):active {
+    background-color: var(--color-destructive-dark);
+    border-color: var(--color-destructive-dark);
     text-decoration: none;
 }
 
@@ -287,14 +311,18 @@ small, .text-sm {
     text-decoration: none;
 }
 
-.btn-sm {
+.btn-modern.btn-sm {
     padding: var(--space-1) var(--space-3);
     font-size: var(--font-size-xs);
+    line-height: var(--line-height-tight);
+    border-radius: var(--radius-md);
 }
 
-.btn-lg {
+.btn-modern.btn-lg {
     padding: var(--space-3) var(--space-6);
     font-size: var(--font-size-base);
+    line-height: var(--line-height-tight);
+    border-radius: var(--radius-md);
 }
 
 @media (max-width: 480px) {
@@ -446,32 +474,32 @@ small, .text-sm {
     letter-spacing: 0.5px;
 }
 
-.badge-primary {
+.badge-modern.badge-primary {
     background-color: var(--color-primary-lighter);
     color: var(--color-primary-dark);
 }
 
-.badge-success {
+.badge-modern.badge-success {
     background-color: #d4edda;
     color: #155724;
 }
 
-.badge-warning {
+.badge-modern.badge-warning {
     background-color: #fff3cd;
     color: #856404;
 }
 
-.badge-danger {
+.badge-modern.badge-danger {
     background-color: #f8d7da;
     color: #721c24;
 }
 
-.badge-info {
+.badge-modern.badge-info {
     background-color: #d1ecf1;
     color: #0c5460;
 }
 
-.badge-secondary {
+.badge-modern.badge-secondary {
     background-color: var(--color-gray-200);
     color: var(--color-gray-700);
 }
@@ -522,25 +550,25 @@ small, .text-sm {
     margin-bottom: var(--space-1);
 }
 
-.alert-success {
+.alert-modern.alert-success {
     background-color: #d4edda;
     border-color: #c3e6cb;
     color: #155724;
 }
 
-.alert-danger {
+.alert-modern.alert-danger {
     background-color: #f8d7da;
     border-color: #f5c6cb;
     color: #721c24;
 }
 
-.alert-warning {
+.alert-modern.alert-warning {
     background-color: #fff3cd;
     border-color: #ffeaa7;
     color: #856404;
 }
 
-.alert-info {
+.alert-modern.alert-info {
     background-color: #d1ecf1;
     border-color: #bee5eb;
     color: #0c5460;
