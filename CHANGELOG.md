@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.24.0] - 2026-12-24
+
+### Added
+- **Admin API Phase 2**: more of the admin panel is now available through the Admin API, using the same code as the panel:
+  - **Locations**: list (with how many minyanim use each), create, rename and delete. Deleting a location that minyanim still use returns `409 LOCATION_IN_USE` and lists them.
+  - **Minyanim**: create (type, location and the 11-slot schedule) and delete.
+  - **Imported calendar entries**: list (up to 62 days), enable or disable, and set or clear the location.
+  - **Calendar jobs**: import now and reimport-all for one shul, rematerialize one shul, and rematerialize every shul (super admins with an unrestricted key).
+- New API key scope `calendar:write`, and the new error codes `LOCATION_IN_USE` (409) and `IMPORT_FAILED` (502).
+- `LocationAdminService` and `CalendarAdminService`, shared by the admin panel and the API.
+
+### Changed
+- Location names are validated: required, at most 255 characters and unique per shul (ignoring case). Renaming a location now refreshes the location names on the schedule.
+- Creating or deleting a minyan saves it and resyncs the calendar in one transaction.
+- Reimport All checks that the shul has a calendar URL before deleting any entries.
+- Import and reimport require a Manager or super admin in the service layer as well as the page.
+- Email settings and test emails stay browser-only by design.
+
+### Fixed
+- Creating a minyan with no nusach (it now defaults to the shul's nusach), an unreadable time or a missing location no longer causes a server error.
+
 ## [1.23.0] - 2026-12-24
 
 ### Added

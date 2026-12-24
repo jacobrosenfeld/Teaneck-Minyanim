@@ -46,7 +46,7 @@ public class CalendarEventsAdminController {
     private final OrganizationService organizationService;
     private final LocationService locationService;
     private final CalendarMaterializationService materializationService;
-    private final CalendarMaterializationScheduler materializationScheduler;
+    private final CalendarAdminService calendarAdminService;
     private final TNMUserService userService;
     private final ApplicationSettingsService settingsService;
     private final EffectiveScheduleService effectiveScheduleService;
@@ -532,18 +532,13 @@ public class CalendarEventsAdminController {
             RedirectAttributes redirectAttributes) {
         
         try {
-            // Check authorization
-            if (!userService.canAccessOrganization(orgId)) {
-                redirectAttributes.addFlashAttribute("errorMessage", "Not authorized");
-                return new RedirectView("/admin/" + orgId + "/calendar-events");
-            }
-            
-            // Trigger materialization
-            materializationScheduler.triggerMaterialization(orgId);
-            
+            calendarAdminService.rematerialize(orgId);
+
             redirectAttributes.addFlashAttribute("successMessage", 
                     "Calendar rematerialization triggered successfully");
             
+        } catch (AccessDeniedException e) {
+            redirectAttributes.addFlashAttribute("errorMessage", "Not authorized");
         } catch (Exception e) {
             log.error("Error triggering materialization", e);
             redirectAttributes.addFlashAttribute("errorMessage", "Error: " + e.getMessage());
@@ -558,15 +553,13 @@ public class CalendarEventsAdminController {
     @AdminAction("calendar-event.rematerialize-all")
     @PostMapping("/admin/calendar-events/rematerialize-all")
     public RedirectView rematerializeAll(RedirectAttributes redirectAttributes) {
-        if (!userService.isSuperAdmin()) {
-            throw new AccessDeniedException("Only super admins can rematerialize all calendar events");
-        }
-
         try {
-            materializationScheduler.triggerMaterialization();
+            calendarAdminService.rematerializeAll();
             redirectAttributes.addFlashAttribute(
                     "successMessage",
                     "Full calendar rematerialization completed successfully.");
+        } catch (AccessDeniedException e) {
+            throw e;
         } catch (Exception e) {
             log.error("Error triggering full materialization", e);
             redirectAttributes.addFlashAttribute("errorMessage", "Error: " + e.getMessage());
