@@ -695,8 +695,10 @@ Site-wide, so they need a **super admin** owner with the `notifications:write` s
 | `FORBIDDEN` | 403 | The owner or key may not touch this shul or action |
 | `NOT_FOUND` | 404 | Unknown or disabled shul, or unknown record |
 | `NOT_MANUAL_OVERRIDE` | 409 | The event is not a manual override |
+| `LOCATION_IN_USE` | 409 | The location can't be deleted while minyanim use it; `meta.minyanim` lists them (`id`, `type`, `display`). Move or delete those minyanim first |
 | `RATE_LIMITED` | 429 | Too many requests; retry after 60 s (`Retry-After` header) |
 | `INTERNAL_ERROR` | 500 | Unexpected error; no details are returned |
+| `IMPORT_FAILED` | 502 | Calendar import or reimport-all couldn't fetch or read the shul's calendar. The message gives the reason. After a failed reimport-all, the old imported entries are already deleted, so run import again |
 
 The public endpoints keep their own codes (see the [error reference](#error-reference)).
 

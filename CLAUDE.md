@@ -87,7 +87,7 @@ The universal-link association files, `/.well-known/apple-app-site-association` 
 - **Authorizing in API controllers.** Call `ApiAuthorizationService.require(ApiScope, orgId)`, `requireSuperAdmin(scope)` or `requireAuthenticated()`. Effective permission = the key's scopes ∩ what the owner can do right now. App tokens and "same as owner" keys hold every scope.
 - **Scopes (`ApiScope`):** `schedule:read`, `overrides:write`, `minyanim:write`, `notifications:write`, `shul:write`, `calendar:write`.
 - **Errors.** Throw `ApiException`; `ApiExceptionHandler` renders the envelope.
-  - Codes: `VALIDATION_ERROR`, `UNAUTHENTICATED`, `INVALID_TOKEN`, `FORBIDDEN`, `INSUFFICIENT_SCOPE`, `NOT_FOUND`, `NOT_MANUAL_OVERRIDE`, `RATE_LIMITED`, `INTERNAL_ERROR`.
+  - Codes: `VALIDATION_ERROR`, `UNAUTHENTICATED`, `INVALID_TOKEN`, `FORBIDDEN`, `INSUFFICIENT_SCOPE`, `NOT_FOUND`, `NOT_MANUAL_OVERRIDE`, `LOCATION_IN_USE`, `RATE_LIMITED`, `INTERNAL_ERROR`, `IMPORT_FAILED` (502).
   - The handler does not map `IllegalArgumentException`. Catch it and rethrow `ApiException.validation(...)`.
 - **API keys.** Only super admins create and revoke them, on `/admin/api-keys` (`ApiKeyAdminController`). A key is shown once, rendered straight from the POST response, never via flash or session. API keys can't manage API keys.
 - **Revocation.** Disabling a user revokes all of their tokens and keys (`TNMUserService.onAccountDisabled`), and deleting a user removes them (`onAccountDeleted`).
